@@ -342,4 +342,51 @@ TAP 的 `# SKIP`/`# TODO` 都按 skip 处理（映射里写 waived: true 才放�
 CR 列了「影响 REQ」后，这些 REQ 在 03-plan/plan.yaml 里被哪些节点覆盖，那些节点就必须出现在
 CR 的「重开节点」里；漏一个 G6 的 judge changes 直接红（需求变了，旧节点的证据不能继续算数）。
 
+## 14. 代理指标：并发、导出、覆盖率、断言、映射草稿
+
+本节所有机制都是**代理指标**，不是等价证明。价值在于拦住最便宜的作假；判不了时返回 2，不假装通过。
+
+### 14.1 并发执行与 CI 导出
+
+    autoloop run --builder <实现者> --verifier <验证者> --jobs 4
+    autoloop report --junit-out ci/junit.xml
+
+--jobs 只改变同时跑几个，每个用例仍各写自己的证据与结果行。--junit-out 把验收结论导成 junit 给 CI；
+XML 是生成物，不能反过来当输入。
+
+### 14.2 覆盖率基线与文件指纹
+
+    node gates/judge.mjs baseline --coverage coverage/lcov.info --write
+    AUTOLOOP_BASELINE_COVERAGE=coverage/lcov.info node gates/judge.mjs baseline --check
+    node gates/judge.mjs baseline --hash src/core.js --write
+    AUTOLOOP_BASELINE_HASH=src/core.js node gates/judge.mjs baseline --check
+
+覆盖基线锁「原先被执行到的行」：现在必须仍被覆盖（删测试、代码路径失联 → 红），新增未覆盖行不红。
+指纹基线只证明文件没被悄悄改。两种基线在 G7 缺当前输入时返回 2。
+
+### 14.3 断言静态检查
+
+run 执行前扫「- 执行:」指向的测试文件，一个断言都没有就拒跑（rc=2）；确实要跑空壳就写
+`- 断言: 无（<理由>）`。结果行记 assertion_count；P0 结果为 0 且未 waived，G9 拒绝发布。
+正则粗筛，不判断言内容对不对。
+
+### 14.4 junit 映射草稿
+
+    node gates/judge.mjs result --from junit report.xml --suggest-map map.json
+
+按用例名与 05-test/cases/*.md 的 `# T-xxx` 匹配，标 confidence（high/medium/low）。草稿不是判定：
+角色、commit、证据空着的必须人填；没映射到的用例仍会让导入失败。
+
+### 14.5 缺陷未关状态与趋势
+
+closed_by/closed_at 留空 = 未关闭。G6 拒绝带未关 blocker 过门，G9 拒绝带任何未关 blocker/major 发布。
+每次 defects 记快照到 .autoloop/defect-history.jsonl，未关 blocker+major 比上次多即红。
+`defects --stats` 看当前台账，`defects --trend` 看历史。
+
+### 14.6 adopt --explain 与变更影响面
+
+adopt --explain 打印每条结论的依据（资产数字、意图来源、规则）。变更请求的影响面是机器交叉校验：
+CR 里受影响 REQ 的覆盖节点必须出现在「重开节点」，漏一个就红。
+
+
 

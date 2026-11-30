@@ -219,6 +219,7 @@ HEAD="$(git -C "$RT" rev-parse HEAD)"
 printf '%s\n' "{\"builder\":\"b1\",\"verifier\":\"v1\",\"case_author\":\"cw-1\",\"commit\":\"$HEAD\",\"kind\":\"unit\",\"invoke\":\"tap\",\"evidence\":\"06-evidence/REQ-001/tap.log\",\"req_id\":\"REQ-001\",\"acceptance\":\"A1\",\"tests\":{\"adds\":{\"test_id\":\"T-101\"},\"fails\":{\"test_id\":\"T-102\"},\"skipped\":{\"test_id\":\"T-103\",\"waived\":true}}}" > "$RT/tap-map.json"
 mkdir -p "$RT/06-evidence/REQ-001"; printf 'tap\n' > "$RT/06-evidence/REQ-001/tap.log"
 jr() { ( cd "$RT" && node gates/judge.mjs "$@" ); }
+rbin() { ( cd "$RT" && node "$BIN" "$@" ); }
 expect "tap 导入 -> rc=0" 0 jr result --from tap report.tap --map tap-map.json
 if ls "$RT/05-test/results/tap-report.json" >/dev/null 2>&1; then pass=$((pass + 1)); printf 'OK   tap 导入产出结果文件\n'; else fail=$((fail + 1)); printf 'BAD  tap 导入没写结果\n'; fi
 printf '%s\n' 'ok 9 - mystery' > "$RT/report-extra.tap"
@@ -234,6 +235,82 @@ dstats() { ( cd "$RT" && node gates/judge.mjs defects --stats ); }
 out="$(dstats 2>&1)"
 expect "defects --stats -> rc=0" 0 dstats
 expect_contains "defects --stats 输出统计" "缺陷统计：" "$out"
+# A1/A2：未关缺陷可登记、趋势、恶化门禁、发布门禁
+H1="$(git -C "$RT" rev-parse --short HEAD)"
+git -C "$RT" commit -q --allow-empty -m second
+H2="$(git -C "$RT" rev-parse --short HEAD)"
+DHDR='id,severity,req_id,repro,fail_commit,fail_evidence,fixed_commit,regression_test,closed_by,closed_at'
+printf '%s\n' "$DHDR" "D-010,blocker,REQ-001,x,$H1,06-evidence/REQ-001/tap.log,,,," > "$RT/05-test/defects.csv"
+out="$( ( cd "$RT" && node gates/judge.mjs defects ) 2>&1 )"
+expect "未关闭 blocker -> 红（G6 不放行）" 1 jr defects
+expect_contains "未关闭 blocker 报错点明原因" "还有未关闭的 blocker 缺陷: D-010" "$out"
+printf '%s\n' "$DHDR" "D-011,major,REQ-001,x,$H1,06-evidence/REQ-001/tap.log,,,," > "$RT/05-test/defects.csv"
+expect "未关闭 major -> 允许登记（G6 绿）" 0 jr defects
+out="$( ( cd "$RT" && node gates/judge.mjs defects --stats ) 2>&1 )"
+expect_contains "stats 显示未关闭数量" "未关 1（B0/M1/m0）" "$out"
+out="$( ( cd "$RT" && node gates/judge.mjs defects --trend ) 2>&1 )"
+expect "defects --trend -> rc=0" 0 jr defects --trend
+expect_contains "trend 输出趋势标题" "缺陷趋势（最近" "$out"
+printf '%s\n' '{"at":"2026-11-01T00:00:00.000Z","commit":"old","total":1,"sev":{"blocker":0,"major":1,"minor":0},"open":{"blocker":0,"major":1,"minor":0},"open_total":1}' > "$RT/.autoloop/defect-history.jsonl"
+printf '%s\n' "$DHDR" "D-011,major,REQ-001,x,$H1,06-evidence/REQ-001/tap.log,,,," "D-012,major,REQ-001,y,$H1,06-evidence/REQ-001/tap.log,,,," > "$RT/05-test/defects.csv"
+out="$( ( cd "$RT" && node gates/judge.mjs defects ) 2>&1 )"
+expect "未关 blocker+major 变多 -> 红（恶化）" 1 jr defects
+expect_contains "恶化报错点明数字" "从 1 增到 2" "$out"
+printf '%s\n' "$DHDR" "D-013,blocker,REQ-001,x,$H1,06-evidence/REQ-001/tap.log,,,qa-1,2026-11-30" > "$RT/05-test/defects.csv"
+expect "没有修复提交却已关闭 -> 红" 1 jr defects
+mkdir -p "$RT/08-delivery"
+printf '1.0.0\n' > "$RT/08-delivery/VERSION"
+printf '%s\n' '# CHANGELOG' '## 1.0.0' '- 首次发布' > "$RT/08-delivery/CHANGELOG.md"
+printf '%s\n' '1. 备份数据' '2. 停服务并发布' '3. 验证健康检查' '' '回滚：git revert 上一个 tag 并重跑本单' > "$RT/08-delivery/runbook.md"
+printf '%s\n' "$DHDR" "D-014,major,REQ-001,x,$H1,06-evidence/REQ-001/tap.log,,,," > "$RT/05-test/defects.csv"
+out="$( ( cd "$RT" && node gates/judge.mjs release ) 2>&1 )"
+expect "发布前有未关 major -> 红" 1 jr release
+expect_contains "release 拦截话术" "发布前仍有未关闭的 blocker/major 缺陷: D-014(major)" "$out"
+printf '%s\n' "$DHDR" "D-014,major,REQ-001,x,$H1,06-evidence/REQ-001/tap.log,$H2,T-101,qa-1,2026-11-30" > "$RT/05-test/defects.csv"
+expect "修完并关闭 -> release 绿" 0 jr release
+# A3：并发执行与 junit 导出
+printf '%s\n' '# T-001' '' 'case_author: cw-1' '' '- 覆盖需求: REQ-001' '- 覆盖验收: A1' '- 类型: unit' '- 执行: node -e "process.exit(0)"' > "$RT/05-test/cases/T-001.md"
+printf '%s\n' '# T-002' '' 'case_author: cw-2' '' '- 覆盖需求: REQ-001' '- 覆盖验收: A1' '- 类型: unit' '- 执行: node -e "process.exit(0)"' > "$RT/05-test/cases/T-002.md"
+out="$( ( cd "$RT" && node "$BIN" run --jobs 2 --builder b1 --verifier v1 ) 2>&1 )"
+expect "run --jobs 2 -> rc=0" 0 rrun --builder b1 --verifier v1 --jobs 2
+expect_contains "run 输出并发数" "（并发 2）" "$out"
+n2="$(ls "$RT/05-test/results/" 2>/dev/null | grep -c '^T-002-')"; if [ "$n2" -ge 1 ]; then pass=$((pass + 1)); printf 'OK   并发两条都写了结果\n'; else fail=$((fail + 1)); printf 'BAD  并发漏写结果\n'; fi
+mkdir -p "$RT/.autoloop"
+printf '%s\n' '{"records":[{"gate":"G6","node":null,"rc":0,"detail":"ok","at":"2026-11-30T00:00:00Z"}],"updated":"2026-11-30T00:00:00Z"}' > "$RT/.autoloop/gate.json"
+expect "report --junit-out -> rc=0" 0 rbin report --junit-out ci/junit.xml
+if grep -q '<testcase classname="REQ-001"' "$RT/ci/junit.xml" 2>/dev/null; then pass=$((pass + 1)); printf 'OK   junit 导出含 testcase\n'; else fail=$((fail + 1)); printf 'BAD  junit 导出不对\n'; fi
+# A4：junit 映射草稿
+printf '%s\n' '<?xml version="1.0"?><testsuite timestamp="2026-11-30T00:00:00Z"><testcase classname="tests/x" name="T-001"/><testcase classname="tests/x" name="mystery"/></testsuite>' > "$RT/05-test/junit-suggest.xml"
+out="$( ( cd "$RT" && node gates/judge.mjs result --from junit 05-test/junit-suggest.xml --suggest-map 05-test/suggest.json ) 2>&1 )"
+expect "suggest-map -> rc=0" 0 bash -c "cd '$RT' && node gates/judge.mjs result --from junit 05-test/junit-suggest.xml --suggest-map 05-test/suggest.json"
+expect_contains "suggest-map 报 high 数量" "（high）: 1" "$out"
+if grep -q '"confidence": "high"' "$RT/05-test/suggest.json" 2>/dev/null; then pass=$((pass + 1)); printf 'OK   suggest-map 落 high\n'; else fail=$((fail + 1)); printf 'BAD  suggest-map 没落 high\n'; fi
+# B1/B3：覆盖率基线与文件指纹
+printf '%s\n' 'SF:src/app/index.js' 'DA:1,1' 'DA:2,0' 'end_of_record' > "$RT/05-test/lcov.info"
+expect "coverage baseline --write -> rc=0" 0 bash -c "cd '$RT' && node gates/judge.mjs baseline --coverage 05-test/lcov.info --write"
+expect "coverage baseline check -> rc=0" 0 bash -c "cd '$RT' && node gates/judge.mjs baseline --check --coverage 05-test/lcov.info"
+printf '%s\n' 'SF:src/app/index.js' 'DA:1,0' 'end_of_record' > "$RT/05-test/lcov-lost.info"
+out="$( ( cd "$RT" && node gates/judge.mjs baseline --check --coverage 05-test/lcov-lost.info ) 2>&1 )"
+expect "coverage 退化 -> rc=1" 1 bash -c "cd '$RT' && node gates/judge.mjs baseline --check --coverage 05-test/lcov-lost.info"
+expect_contains "coverage 退化点明行号" "原先覆盖、现在没覆盖" "$out"
+printf '%s\n' 'hello' > "$RT/05-test/hash-target.txt"
+expect "hash baseline --write -> rc=0" 0 bash -c "cd '$RT' && node gates/judge.mjs baseline --hash 05-test/hash-target.txt --write"
+expect "hash check -> rc=0" 0 bash -c "cd '$RT' && node gates/judge.mjs baseline --check --hash 05-test/hash-target.txt"
+printf '%s\n' 'changed' >> "$RT/05-test/hash-target.txt"
+out="$( ( cd "$RT" && node gates/judge.mjs baseline --check --hash 05-test/hash-target.txt ) 2>&1 )"
+expect "hash 变化 -> rc=1" 1 bash -c "cd '$RT' && node gates/judge.mjs baseline --check --hash 05-test/hash-target.txt"
+expect_contains "hash 变化点明文件" "文件指纹变了" "$out"
+# B2：空壳用例拒跑
+printf '%s\n' 'export const x = 1;' > "$RT/05-test/cases/empty.mjs"
+printf '%s\n' '# T-003' '' 'case_author: cw-3' '' '- 覆盖需求: REQ-001' '- 覆盖验收: A1' '- 类型: unit' '- 执行: node 05-test/cases/empty.mjs' > "$RT/05-test/cases/T-003.md"
+out="$( ( cd "$RT" && node "$BIN" run --builder b1 --verifier v1 --test T-003 ) 2>&1 )"
+expect "无断言用例拒跑 -> rc=2" 2 rrun --builder b1 --verifier v1 --test T-003
+expect_contains "无断言语术" "执行的文件里没有断言" "$out"
+printf '%s\n' '- 断言: 无（冒烟脚本，只验证能启动）' >> "$RT/05-test/cases/T-003.md"
+expect "写明无断言理由 -> rc=0" 0 rrun --builder b1 --verifier v1 --test T-003
+out="$( ( cd "$RT" && node "$BIN" adopt --explain ) 2>&1 )"
+expect "adopt --explain -> rc=0" 0 bash -c "cd '$RT' && node '$BIN' adopt --explain"
+expect_contains "adopt --explain 打印依据" "依据（--explain" "$out"
 rm -rf "$RT"
 
 

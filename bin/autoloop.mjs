@@ -28,7 +28,7 @@ const BUNDLED_GATES = ["gate.sh", "judge.mjs"];
 const PLACEHOLDER = "<待填";
 
 function parseArgv(argv) {
-  const out = { _: [], dir: process.cwd(), force: false, node: null, json: false, write: false, draft: false, configPath: null, src: [], modulesGlobs: [], docsDirs: [], depth: 0, agent: false, brief: false, native: false, agentCommand: null, agentTimeout: 0, intent: null, builder: null, verifier: null, testId: null, timeout: 0, dryRun: false };
+  const out = { _: [], dir: process.cwd(), force: false, node: null, json: false, write: false, draft: false, configPath: null, src: [], modulesGlobs: [], docsDirs: [], depth: 0, agent: false, brief: false, native: false, agentCommand: null, agentTimeout: 0, intent: null, builder: null, verifier: null, testId: null, timeout: 0, dryRun: false, jobs: 1, junitOut: null, suggestMap: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--dir") { out.dir = path.resolve(argv[++i] ?? "."); }
@@ -51,6 +51,10 @@ function parseArgv(argv) {
     else if (a === "--test") { out.testId = argv[++i] ?? null; }
     else if (a === "--timeout") { const v = Number(argv[++i]); if (Number.isInteger(v) && v > 0) out.timeout = v; }
     else if (a === "--dry-run") { out.dryRun = true; }
+    else if (a === "--jobs") { const v = Number(argv[++i]); if (Number.isInteger(v) && v > 0) out.jobs = v; }
+    else if (a === "--junit-out") { out.junitOut = argv[++i] ?? null; }
+    else if (a === "--suggest-map") { out.suggestMap = argv[++i] ?? null; }
+    else if (a === "--explain") { out.explain = true; }
     else if (a === "--agent-command") { out.agentCommand = argv[++i] ?? null; }
     else if (a === "--agent-timeout") { const v = Number(argv[++i]); if (Number.isInteger(v) && v >= 30000) out.agentTimeout = v; }
     else if (a === "-h" || a === "--help") { out.help = true; }
@@ -77,15 +81,16 @@ function usage() {
     "  autoloop init   [<dir>] [--force]          先体检再复制骨架（不覆盖已有文件；默认当前目录）",
     "  autoloop status [--dir <path>]             看最近门禁记录与剩余占位",
     "  autoloop gate <G0..G11> [--node <id>]      转调 gates/gate.sh",
-    "  autoloop adopt  [<dir>] [--intent <kind>] [--json] [--write]",
-    "                            场景分类：按资产+意图给场景/建议 provenance/缺件/下一步（只读，--write 存 .autoloop/adopt.json）",
+    "  autoloop adopt  [<dir>] [--intent <kind>] [--json] [--write] [--explain]",
+    "                            场景分类：按资产+意图给场景/建议 provenance/缺件/下一步（只读，--write 存 .autoloop/adopt.json；--explain 打印每条结论的依据）",
     "                            意图：greenfield | extend | bugfix | test-only",
     "  autoloop run    [--node <id>] [--test <T-xxx>] --builder <id> --verifier <id>",
-    "                  [--timeout <ms>] [--dry-run] [--json] [--dir <path>]",
-    "                            真跑用例的「执行」命令行，把 stdout/stderr 存 06-evidence/、15 列结果写 05-test/results/",
+    "                  [--timeout <ms>] [--jobs <n>] [--dry-run] [--json] [--dir <path>]",
+    "                            真跑用例的「执行」命令行，把 stdout/stderr 存 06-evidence/、15 列结果写 05-test/results/（--jobs 并发）",
     "  autoloop next   [--dir <path>]             下一个该变绿的门（读 gate.json 算出来）",
     "  autoloop doctor [--dir <path>]             环境与仓库体检（缺什么会红）",
-    "  autoloop report [--dir <path>]             生成 07-acceptance/ACCEPTANCE.md（要求 G6 全绿）",
+    "  autoloop report [--dir <path>] [--junit-out <file>]",
+    "                            生成 07-acceptance/ACCEPTANCE.md（要求 G6 全绿）；--junit-out 另导一份 junit 给 CI",
     "  autoloop help",
     "",
     "  配置：项目根放 autoloop.config.json（sourceRoots / modules.globs / testGlobs / docsDirs / aliases / exclude / maxDepth）",
@@ -578,6 +583,31 @@ function cmdReport(opts) {
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.writeFileSync(dest, out.join("\n") + "\n", "utf8");
   console.log("[autoloop] 已生成 " + dest);
+  if (opts.junitOut) {
+    const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" }[c]));
+    const byReq = new Map();
+    for (const r of rows) {
+      if (!byReq.has(r.req_id)) byReq.set(r.req_id, []);
+      byReq.get(r.req_id).push(r);
+    }
+    const suites = [];
+    for (const [reqId, list] of [...byReq.entries()].sort((a, b) => String(a[0]).localeCompare(String(b[0])))) {
+      const fails = list.filter((r) => r.result !== "pass").length;
+      const cases = list.map((r) => {
+        const head = '    <testcase classname="' + esc(reqId) + '" name="' + esc(r.test_id + "." + r.acceptance) + '" time="0"';
+        const body = (r.result === "pass" ? "" : '<failure message="' + esc("result=" + r.result) + '">' + esc(String(r.evidence || "")) + "</failure>")
+          + '<system-out>evidence: ' + esc(String(r.evidence || "")) + " commit: " + esc(String(r.commit || "")) + "</system-out>";
+        return head + ">" + body + "</testcase>";
+      });
+      suites.push('  <testsuite name="' + esc(reqId) + '" tests="' + list.length + '" failures="' + fails + '">\n' + cases.join("\n") + "\n  </testsuite>");
+    }
+    const xml = '<?xml version="1.0" encoding="UTF-8"?>\n<testsuites name="autoloop" tests="' + rows.length + '" failures="'
+      + rows.filter((r) => r.result !== "pass").length + '">\n' + suites.join("\n") + "\n</testsuites>\n";
+    const jdest = path.isAbsolute(opts.junitOut) ? opts.junitOut : path.join(opts.dir, opts.junitOut);
+    fs.mkdirSync(path.dirname(jdest), { recursive: true });
+    fs.writeFileSync(jdest, xml, "utf8");
+    console.log("[autoloop] 已导出 junit：" + jdest + "（" + rows.length + " 个用例）");
+  }
   console.log("  这是生成物：改它不会改判定，只会在下一份报告里被覆盖。");
   process.exit(0);
 }
@@ -587,15 +617,15 @@ function cmdAdopt(opts) {
   const rep = detectScan(opts.dir, so);
   const res = adoptFor(opts.dir, rep, { intent: opts.intent });
   if (opts.json) console.log(JSON.stringify(res, null, 2));
-  else console.log(renderAdopt(res).join("\n"));
+  else console.log(renderAdopt(res, { explain: !!opts.explain }).join("\n"));
   if (opts.write) console.log("\n[autoloop] 已写入 " + writeAdopt(opts.dir, res));
   process.exit(res.scenario === "S0" ? 2 : 0);
 }
 
-function cmdRun(opts) {
-  const summary = runCases(opts.dir, {
+async function cmdRun(opts) {
+  const summary = await runCases(opts.dir, {
     node: opts.node, test: opts.testId, builder: opts.builder, verifier: opts.verifier,
-    timeoutMs: opts.timeout || 600000, dryRun: opts.dryRun,
+    timeoutMs: opts.timeout || 600000, dryRun: opts.dryRun, jobs: opts.jobs || 1,
   });
   if (opts.json) {
     console.log(JSON.stringify({
@@ -606,7 +636,7 @@ function cmdRun(opts) {
       refused: summary.refused.map((r) => ({ file: r.case.file, reason: r.reason })),
     }, null, 2));
   } else {
-    console.log("[autoloop] run：" + summary.cases.length + " 个用例" + (opts.node ? "（节点 " + opts.node + "）" : "") + (summary.dryRun ? "（dry-run，不执行）" : ""));
+    console.log("[autoloop] run：" + summary.cases.length + " 个用例" + (opts.node ? "（节点 " + opts.node + "）" : "") + (summary.dryRun ? "（dry-run，不执行）" : summary.jobs > 1 ? "（并发 " + summary.jobs + "）" : ""));
     for (const r of summary.ran) {
       if (r.dryRun) { console.log("  · " + r.case.testId + "  " + (r.case.invoke || "(缺执行行)")); continue; }
       console.log("  " + (r.pass ? "PASS" : "FAIL") + " " + r.case.testId + "  exit=" + r.exit + "  → " + r.resultFile);
@@ -625,7 +655,7 @@ if (opts.help || !cmd || cmd === "help") { usage(); process.exit(0); }
 if (cmd === "scan") { if (opts._[1]) opts.dir = path.resolve(opts._[1]); cmdScan(opts); }
 if (cmd === "init") { if (opts._[1]) opts.dir = path.resolve(opts._[1]); process.exit(cmdInit(opts) || 0); }
 if (cmd === "adopt") { if (opts._[1]) opts.dir = path.resolve(opts._[1]); cmdAdopt(opts); }
-if (cmd === "run") { if (opts._[1]) opts.dir = path.resolve(opts._[1]); cmdRun(opts); }
+if (cmd === "run") { if (opts._[1]) opts.dir = path.resolve(opts._[1]); await cmdRun(opts); }
 if (cmd === "status") { cmdStatus(opts); process.exit(0); }
 if (cmd === "gate") { cmdGate(opts); }
 if (cmd === "next") { cmdNext(opts); }

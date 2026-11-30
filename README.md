@@ -12,9 +12,9 @@ without a human until the gates are green.
 | skill/SKILL.md | the operating procedure the agent follows |
 | templates/ | 35 project artifacts (spec, plan, perf, defects, runbook, ops, retire...) + 3 reference project gates |
 | gates/gate.sh | entry point: one gate per call, four exit codes |
-| gates/judge.mjs | the mechanical judgments (spec/plan/trace/node/baseline/perf/defects/release/ops/retire) plus `result --from junit|tap`, `baseline --from junit|tap` and `defects --stats` |
-| bin/autoloop.mjs | `init` scaffold, `scan` inventory, `adopt` entry-point advice, `run` execute case commands, `status` records, `gate` runner, `next` what to green, `doctor` health, `report` acceptance |
-| tests/cli.selftest.sh | 80 smoke checks of the CLI (runs in mktemp, never touches your repo) |
+| gates/judge.mjs | the mechanical judgments (spec/plan/trace/node/baseline/perf/defects/release/ops/retire) plus `result --from junit|tap --map|--suggest-map`, `baseline --from junit|tap`, `baseline --coverage lcov`, `baseline --hash`, `defects --stats|--trend` |
+| bin/autoloop.mjs | `init` scaffold, `scan` inventory, `adopt` entry-point advice (`--explain`), `run` execute case commands (`--jobs N`), `status` records, `gate` runner, `next` what to green, `doctor` health, `report` acceptance (`--junit-out`) |
+| tests/cli.selftest.sh | 113 smoke checks of the CLI (runs in mktemp, never touches your repo) |
 
 ## Exit codes
 
@@ -124,10 +124,18 @@ command). It runs that command with `bash -c` in the repo root, writes stdout/st
 exit code to `06-evidence/<REQ>/<T-id>-<run_id>.log`, and writes the 15-column row to
 `05-test/results/<T-id>-<run_id>.json` with `commit = git rev-parse HEAD`.
 
+    npx autoloop run --builder alice --verifier bob --jobs 4      # run cases concurrently
+
 Refusals (rc=2, nothing written for that case): missing `- 执行:` or a `<待填>` placeholder,
-missing `case_author`, `case_author == builder`, `builder == verifier`, not a git repo, or a
-coverage pair that cannot be matched one-to-one. Exit codes: 0 all pass, 1 any fail,
-2 nothing runnable.
+missing `case_author`, `case_author == builder`, `builder == verifier`, not a git repo, a
+coverage pair that cannot be matched one-to-one, or `- 执行:` pointing at test files that contain
+no assertion at all (an empty shell must not pass; write `- 断言: 无（<reason>）` to waive it).
+The row records `assertion_count`; G9 refuses a P0 result whose count is 0 without a waiver.
+`--jobs N` only changes how many run at once — each case still writes its own evidence and row.
+Exit codes: 0 all pass, 1 any fail, 2 nothing runnable.
+
+`--junit-out <file>` on `autoloop report` exports the acceptance rows as junit XML, so a CI job
+can consume the same verdict the gate produced (the XML is a generated view, never an input).
 
 ## Baselines from a real test report
 
@@ -141,6 +149,18 @@ from an actual report before any REQ exists:
 A report baseline locks test *identities* and their pass/fail, never behaviour: it says
 "these tests passed at commit X", not "these behaviours are unchanged". G7 returns 2
 (cannot judge) when the baseline came from a report but no current report is provided.
+
+Two weaker-but-cheaper proxies are available when no test report exists:
+
+    node gates/judge.mjs baseline --coverage coverage/lcov.info --write   # lock covered lines
+    AUTOLOOP_BASELINE_COVERAGE=coverage/lcov.info node gates/judge.mjs baseline --check
+    node gates/judge.mjs baseline --hash src/core.js --write             # lock a file fingerprint
+    AUTOLOOP_BASELINE_HASH=src/core.js node gates/judge.mjs baseline --check
+
+A coverage baseline locks *which lines were executed*, not what they compute: lines covered before
+must still be covered (deleting tests or orphaning a path fails G7), newly added uncovered lines do
+not fail. A hash baseline only proves a file has not changed silently — it cannot prove the file is
+correct. G7 returns 2 when the baseline needs a report/coverage/hash input that was not supplied.
 
 ## Configuring the scan
 
@@ -262,7 +282,22 @@ Adopting an existing codebase needs four things a greenfield run never asks for:
 4. **Defects shine red first (`05-test/defects.csv`, 10 columns)** - blocker/major need `fail_commit`,
    an existing `fail_evidence` file, `fixed_commit` and a passing regression test. In a git repo the
    fail commit must be a strict ancestor of the fix commit, so "I tested it after the fix" cannot pass
-   as a red run.
+   as a red run. An open defect is one whose `closed_by`/`closed_at` are empty: G6 refuses to pass while
+   a blocker is open, `release` refuses while any blocker/major is open, and a rise in open blocker+major
+   versus the previous snapshot (`.autoloop/defect-history.jsonl`) fails as well. `defects --stats`
+   prints the current ledger, `defects --trend` the history.
+5. **junit mapping drafts** - `result --from junit report.xml --suggest-map map.json` writes a draft
+   mapping by matching test names against `05-test/cases/*.md`. Each entry carries `confidence`
+   (high/medium/low); the draft is not a verdict, so empty roles, commit and evidence must be filled by
+   hand before `--map` will import it.
+
+## Proxy metrics are not proofs
+
+`adopt` asset detection, assertion counts, coverage baselines and junit mappings are proxies. They catch
+the cheap lies (empty tests, deleted tests, silent edits, batch rubber-stamping) and are explicitly not
+behaviour equivalence: a covered line can still be wrong, a test with assertions can still assert the
+wrong thing, and a mapping can be plausible and false. Where the only honest answer is "cannot judge",
+the gate returns 2 instead of inventing a pass.
 
 ## Scope of L1
 

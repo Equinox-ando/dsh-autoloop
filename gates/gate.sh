@@ -120,6 +120,12 @@ case "$GATE" in
     if [ -f "$ROOT/.autoloop/baseline.json" ] && grep -qE '"source"[[:space:]]*:[[:space:]]*"report"' "$ROOT/.autoloop/baseline.json" && [ -z "${AUTOLOOP_BASELINE_REPORT:-}" ]; then
       skip baseline-report-missing "基线来自测试报告：设 AUTOLOOP_BASELINE_REPORT=<junit|tap 文件>（可加 AUTOLOOP_BASELINE_FORMAT）再跑 G7，否则没有当前报告可比"
     fi
+    if [ -f "$ROOT/.autoloop/baseline.json" ] && grep -qE '"coverage"[[:space:]]*:' "$ROOT/.autoloop/baseline.json" && [ -z "${AUTOLOOP_BASELINE_COVERAGE:-}" ]; then
+      skip baseline-coverage-missing "基线锁的是覆盖行：设 AUTOLOOP_BASELINE_COVERAGE=<lcov 文件> 再跑 G7，否则没有当前覆盖率可比"
+    fi
+    if [ -f "$ROOT/.autoloop/baseline.json" ] && grep -qE '"hash"[[:space:]]*:' "$ROOT/.autoloop/baseline.json" && [ -z "${AUTOLOOP_BASELINE_HASH:-}" ]; then
+      skip baseline-hash-missing "基线锁了文件指纹：设 AUTOLOOP_BASELINE_HASH=<file> 再跑 G7，否则不知道那个文件现在什么样"
+    fi
     run baseline --check
     if [ -f "$ROOT/gates/project/G7.sh" ]; then bash "$ROOT/gates/project/G7.sh" || fail "项目侧回归脚本失败"; fi
     ok "回归：基线用例全在且无退化" ;;

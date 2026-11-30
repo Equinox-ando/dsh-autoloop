@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // dsh-autoloop 结构判定器。只读仓库；成功 exit 0，失败打印原因 exit 1。
-// 用法: node gates/judge.mjs <spec|plan|trace --build|trace --check|node <id>|baseline [--from junit|tap <报告>] [--write]|perf|defects [--stats]|result --from junit|tap <报告> --map <映射>|changes>
-import { readFileSync, existsSync, readdirSync, writeFileSync, mkdirSync, statSync } from "node:fs";
+// 用法: node gates/judge.mjs <spec|plan|trace --build|trace --check|node <id>|baseline [--from junit|tap <报告>] [--write]|perf|defects [--stats]|result --from junit|tap <报告> --map <映射>|result --from junit|tap <报告> --suggest-map <草稿>|changes>
+import { readFileSync, existsSync, readdirSync, writeFileSync, appendFileSync, mkdirSync, statSync } from "node:fs";
 import { dirname, join, resolve, isAbsolute } from "node:path";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -341,17 +342,99 @@ function parseReport(fmt, file) {
   if (fmt === "tap") return parseTap(file);
   boom("--from 只支持 junit|tap: " + fmt);
 }
+// lcov：SF: 文件、DA: 行,命中次数。只锁「当时覆盖到的行」，不锁总覆盖率（新增没覆盖不算退化）。
+function normPath(p) {
+  let s = String(p).trim().replace(/\\/g, "/").replace(/^\.\//, "");
+  if (isAbsolute(s)) {
+    const root = ROOT.replace(/\\/g, "/").replace(/\/$/, "") + "/";
+    if (s.startsWith(root)) s = s.slice(root.length);
+  }
+  return s;
+}
+function parseLcov(file) {
+  if (!existsSync(file)) boom("覆盖率报告不存在: " + file);
+  const out = new Map();
+  let cur = null;
+  for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
+    const sf = line.match(/^SF:(.+)$/);
+    if (sf) { cur = normPath(sf[1]); if (!out.has(cur)) out.set(cur, new Map()); continue; }
+    const da = line.match(/^DA:(\d+),(\d+)/);
+    if (da && cur) out.get(cur).set(Number(da[1]), Number(da[2]));
+  }
+  if (!out.size) boom("lcov 里没有 SF/DA 记录: " + file + "（报告为空不算覆盖率基线）");
+  return out;
+}
+function sha256(file) {
+  if (!existsSync(file)) boom("要锁的文件不存在: " + file);
+  return createHash("sha256").update(readFileSync(file)).digest("hex");
+}
+
+function baselineEvidenceCheck(base, covFile, hashFile) {
+  const abs = (x) => (isAbsolute(x) ? x : P(x));
+  if (base.coverage) {
+    const cur = covFile || process.env.AUTOLOOP_BASELINE_COVERAGE;
+    if (!cur) boom("基线是覆盖率基线，但这次没给当前报告：设 AUTOLOOP_BASELINE_COVERAGE=<lcov>，或显式 --coverage <lcov>");
+    const now = parseLcov(abs(cur));
+    const lost = [];
+    for (const [file, lines] of Object.entries(base.coverage.files)) {
+      const map = now.get(file);
+      if (!map) { lost.push(file + "（整个文件不在报告里）"); continue; }
+      for (const ln of lines) if (!(map.get(ln) > 0)) lost.push(file + ":" + ln);
+    }
+    if (lost.length) boom("覆盖基线里 " + lost.length + " 处原先覆盖、现在没覆盖（删测试或让代码路径失联不能当重构）: " + lost.slice(0, 6).join(", "));
+    console.log("覆盖基线齐全：" + base.coverage.lines + " 行 / " + Object.keys(base.coverage.files).length + " 个文件仍被覆盖");
+  }
+  if (base.hash) {
+    const cur = hashFile || process.env.AUTOLOOP_BASELINE_HASH;
+    if (!cur) boom("基线锁了文件指纹（" + base.hash.file + "），但这次没给当前文件：设 AUTOLOOP_BASELINE_HASH=<file>，或显式 --hash <file>");
+    const now = sha256(abs(cur));
+    if (now !== base.hash.sha256) boom("文件指纹变了: " + base.hash.file + "（基线 " + base.hash.sha256.slice(0, 12) + "… 现在 " + now.slice(0, 12) + "…）：确认是有意变更就走变更请求，别默默改");
+    console.log("文件指纹一致：" + base.hash.file);
+  }
+}
+
 function cmdBaseline(args) {
-  let write = false, fmt = null, src = null;
+  let write = false, fmt = null, src = null, covFile = null, hashFile = null;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--write") write = true;
     else if (a === "--check") continue;
     else if (a === "--from") { fmt = args[i + 1]; src = args[i + 2]; i += 2; }
+    else if (a === "--coverage") covFile = args[++i];
+    else if (a === "--hash") hashFile = args[++i];
     else boom("未知参数: " + a);
   }
   const f = ".autoloop/baseline.json";
   const abs = (x) => (isAbsolute(x) ? x : P(x));
+  if (write && (covFile || hashFile)) {
+    const out = { at: new Date().toISOString() };
+    try { out.commit = String(execFileSync("git", ["-C", ROOT, "rev-parse", "HEAD"], { encoding: "utf8" })).trim(); } catch { out.commit = null; }
+    if (covFile) {
+      const lc = parseLcov(abs(covFile));
+      const files = {};
+      let lines = 0;
+      for (const [file, map] of lc) {
+        const hit = [...map.entries()].filter(([, n]) => n > 0).map(([ln]) => ln).sort((a, b) => a - b);
+        if (!hit.length) continue;
+        files[file] = hit;
+        lines += hit.length;
+      }
+      if (!Object.keys(files).length) boom("覆盖率报告里没有任何被执行到的行: " + covFile + "（没有覆盖就没有可锁的基线）");
+      out.coverage = { files, lines };
+      out.source = "coverage";
+      out.format = "lcov";
+      out.report = covFile;
+    }
+    if (hashFile) {
+      out.hash = { file: hashFile, sha256: sha256(abs(hashFile)) };
+      if (!out.source) out.source = "hash";
+    }
+    mkdirSync(P(".autoloop"), { recursive: true });
+    writeFileSync(P(f), JSON.stringify(out, null, 2) + "\n");
+    console.log("已写入基线：" + (covFile ? "覆盖 " + out.coverage.lines + " 行 / " + Object.keys(out.coverage.files).length + " 个文件" : "")
+      + (hashFile ? (covFile ? "；" : "") + "sha256 " + out.hash.sha256.slice(0, 12) + "…（" + hashFile + "）" : ""));
+    return;
+  }
   if (write) {
     let cases, results, source;
     if (fmt) {
@@ -378,6 +461,8 @@ function cmdBaseline(args) {
   }
   if (!has(f)) boom("缺基线 .autoloop/baseline.json（首次全绿时用 baseline --write 锁存，或用 --from junit|tap <报告> --write 从真实报告锁）");
   const base = JSON.parse(readFileSync(P(f), "utf8"));
+  baselineEvidenceCheck(base, covFile, hashFile);
+  if (!base.cases) return;
   let curCases, curResult;
   let fromReport = false;
   if (base.source === "report" || fmt) {
@@ -418,6 +503,49 @@ function cmdPerf() {
 }
 
 // ---------- 05-test/defects.csv（缺陷实体） ----------
+// 一行一个缺陷，状态由字段推出来，不另设状态列：
+//   未关（open）：fixed_commit 空，closed_by/closed_at 也空 —— 在办缺陷
+//   已修待验（fixed）：fixed_commit 有，closed_by/closed_at 空
+//   已关闭（closed）：fixed_commit + closed_by + closed_at 齐
+function defectOpen(d) { return !d.closed_by && !d.closed_at; }
+function headSha() {
+  try { return String(execFileSync("git", ["-C", ROOT, "rev-parse", "HEAD"], { encoding: "utf8" })).trim() || null; } catch { return null; }
+}
+const DEFECT_HISTORY = ".autoloop/defect-history.jsonl";
+function defectSnapshot(rows) {
+  const sev = { blocker: 0, major: 0, minor: 0 };
+  const open = { blocker: 0, major: 0, minor: 0 };
+  for (const d of rows) { sev[d.severity]++; if (defectOpen(d)) open[d.severity]++; }
+  return { at: new Date().toISOString(), commit: headSha(), total: rows.length, sev, open, open_total: open.blocker + open.major + open.minor };
+}
+function readHistory() {
+  if (!has(DEFECT_HISTORY)) return [];
+  return split(text(DEFECT_HISTORY)).filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+}
+function appendHistory(snap) {
+  const hist = readHistory();
+  const last = hist[hist.length - 1];
+  const same = last && last.commit === snap.commit && last.total === snap.total
+    && last.open_total === snap.open_total && last.open.blocker === snap.open.blocker
+    && last.open.major === snap.open.major && last.open.minor === snap.open.minor;
+  if (same) return hist;
+  mkdirSync(P(".autoloop"), { recursive: true });
+  appendFileSync(P(DEFECT_HISTORY), JSON.stringify(snap) + "\n", "utf8");
+  return [...hist, snap];
+}
+function renderTrend(hist, limit) {
+  const tail = hist.slice(-limit);
+  if (!tail.length) { console.log("还没有缺陷历史：先跑一次 node gates/judge.mjs defects（会记一条快照）"); return; }
+  console.log("缺陷趋势（最近 " + tail.length + " 次，最新在下）：");
+  let prev = null;
+  for (const h of tail) {
+    const open = h.open_total || 0;
+    const delta = prev == null ? "" : (open - prev >= 0 ? "  Δ未关 +" + (open - prev) : "  Δ未关 " + (open - prev));
+    console.log("  " + String(h.at).slice(0, 16).replace("T", " ") + "  " + String(h.commit || "no-git").slice(0, 7)
+      + "  总 " + h.total + "  未关 " + open + "（B" + h.open.blocker + "/M" + h.open.major + "/m" + h.open.minor + "）" + delta);
+    prev = open;
+  }
+}
 const DEFECT_COLS = ["id","severity","req_id","repro","fail_commit","fail_evidence","fixed_commit","regression_test","closed_by","closed_at"];
 const gitOk = (args) => { try { execFileSync("git", ["-C", ROOT, ...args], { stdio: "ignore" }); return true; } catch { return false; } };
 function loadDefects() {
@@ -433,7 +561,13 @@ function loadDefects() {
   });
 }
 function cmdDefects(args) {
-  const wantStats = Array.isArray(args) && args.includes("--stats");
+  const argv = Array.isArray(args) ? args : [];
+  const wantStats = argv.includes("--stats");
+  if (argv.includes("--trend")) {
+    const li = argv.indexOf("--limit");
+    renderTrend(readHistory(), li >= 0 ? Number(argv[li + 1]) || 10 : 10);
+    return;
+  }
   const rows = loadDefects();
   const ids = new Set(), specIds = new Set(parseSpec().map((r) => r.id));
   const results = has("05-test/results") ? loadResults() : [];
@@ -445,13 +579,19 @@ function cmdDefects(args) {
     if (!/^(blocker|major|minor)$/.test(d.severity)) boom(d.id + " 严重级非法: " + d.severity);
     if (!specIds.has(d.req_id)) boom(d.id + " 关联的 REQ 不存在: " + d.req_id);
     if (!d.repro) boom(d.id + " 缺复现步骤（不可复现 = 不可判定）");
-    if (!d.closed_by) boom(d.id + " 缺关闭人（自关自放行）");
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(d.closed_at)) boom(d.id + " 关闭时间格式应为 YYYY-MM-DD: " + d.closed_at);
+    const closed = !!(d.closed_by || d.closed_at);
+    if (d.closed_by && !d.closed_at) boom(d.id + " 关闭信息不完整：有 closed_by 却没有 closed_at（关闭时间是证据）");
+    if (!d.closed_by && d.closed_at) boom(d.id + " 关闭信息不完整：有 closed_at 却没有 closed_by（谁关的必须留名）");
+    if (d.closed_at && !/^\d{4}-\d{2}-\d{2}$/.test(d.closed_at)) boom(d.id + " 关闭时间格式应为 YYYY-MM-DD: " + d.closed_at);
     if (d.severity === "blocker" || d.severity === "major") {
       if (!/^[0-9a-f]{7,40}$/.test(d.fail_commit || "")) boom(d.id + " 缺失败现场 commit（fail_commit）：先红后绿，红也是要留痕的证据");
       if (!d.fail_evidence) boom(d.id + " 缺失败证据（fail_evidence）");
       if (!has(d.fail_evidence)) boom(d.id + " 的失败证据文件不存在: " + d.fail_evidence);
-      if (!/^[0-9a-f]{7,40}$/.test(d.fixed_commit)) boom(d.id + " 是 " + d.severity + "，必须有修复 commit（hex 7-40）");
+      if (!d.fixed_commit) {
+        if (closed) boom(d.id + " 没有修复提交却已关闭：先有 fix 才能关（未关的 blocker/major 必须在台账里显形）");
+        continue;
+      }
+      if (!/^[0-9a-f]{7,40}$/.test(d.fixed_commit)) boom(d.id + " 是 " + d.severity + "，修复 commit 必须是 hex 7-40: " + d.fixed_commit);
       if (d.fail_commit === d.fixed_commit) boom(d.id + " 的 fail_commit 与 fixed_commit 相同：同一个提交不可能既是失败现场又是修复");
       if (isGit) {
         if (!gitOk(["cat-file", "-e", d.fail_commit + "^{commit}"])) boom(d.id + " 的 fail_commit 在仓库里不存在: " + d.fail_commit);
@@ -464,14 +604,24 @@ function cmdDefects(args) {
       if (hit.result !== "pass") boom(d.id + " 的回归用例未通过: " + d.regression_test + "=" + hit.result);
     }
   }
+  const snap = defectSnapshot(rows);
+  const hist = appendHistory(snap);
   if (wantStats) {
-    const sev = { blocker: 0, major: 0, minor: 0 };
-    for (const d of rows) sev[d.severity]++;
     const reqs = new Set(rows.map((d) => d.req_id));
     const reg = rows.filter((d) => d.regression_test).length;
-    console.log("缺陷统计：" + rows.length + " 条（blocker " + sev.blocker + " / major " + sev.major + " / minor " + sev.minor + "）；关联 REQ " + reqs.size + " 个；带回归用例 " + reg + " 条");
+    console.log("缺陷统计：" + rows.length + " 条（blocker " + snap.sev.blocker + " / major " + snap.sev.major + " / minor " + snap.sev.minor + "）；"
+      + "未关 " + snap.open_total + "（B" + snap.open.blocker + "/M" + snap.open.major + "/m" + snap.open.minor + "）；关联 REQ " + reqs.size + " 个；带回归用例 " + reg + " 条");
   }
-  console.log("缺陷 " + rows.length + " 条：blocker/major 有失败现场（fail_commit 在 fixed_commit 之前 + 失败证据存在）且回归用例 pass" + (isGit ? "" : "（非 git 仓库，祖先关系未校验）"));
+  const openBlockers = rows.filter((d) => d.severity === "blocker" && defectOpen(d)).map((d) => d.id);
+  if (openBlockers.length) boom("还有未关闭的 blocker 缺陷: " + openBlockers.join(",") + "（G6 是测试与缺陷门：blocker 未关不能过，修完再来）");
+  const prev = hist[hist.length - 2];
+  if (prev) {
+    const p = (prev.open.blocker || 0) + (prev.open.major || 0);
+    const c = snap.open.blocker + snap.open.major;
+    if (p > 0 && c > p) boom("缺陷在恶化：未关闭 blocker+major 从 " + p + " 增到 " + c + "（新增比修掉的多，先止血再谈过门；历史见 .autoloop/defect-history.jsonl）");
+  }
+  console.log("缺陷台账 " + rows.length + " 条：未关 " + snap.open_total + "（B" + snap.open.blocker + "/M" + snap.open.major + "/m" + snap.open.minor + "）"
+    + "；blocker/major 有失败现场且回归用例 pass" + (isGit ? "" : "（非 git 仓库，祖先关系未校验）"));
 }
 
 // ---------- 08-delivery（发布就绪） ----------
@@ -495,7 +645,13 @@ function cmdRelease() {
       if (!has(dir + "/" + down)) boom("迁移缺 down（不可回滚）: " + dir + "/" + down);
     }
   }
-  console.log("发布就绪：v" + ver + " / CHANGELOG 一致 / runbook " + steps.length + " 步含回滚 / 迁移 " + mig + " 对可回滚");
+  if (!has("05-test/defects.csv")) boom("缺 05-test/defects.csv：发布必须能列出已知缺陷（哪怕只有表头）");
+  const openBad = loadDefects().filter((d) => (d.severity === "blocker" || d.severity === "major") && defectOpen(d)).map((d) => d.id + "(" + d.severity + ")");
+  if (openBad.length) boom("发布前仍有未关闭的 blocker/major 缺陷: " + openBad.join(",") + "（修完再发；确认不修就写 ADR 并把 severity 降为 minor，不许直接删行）");
+  const p0 = new Set(parseSpec().filter((r) => /^P0/i.test(String(r.prio || ""))).map((r) => r.id));
+  const shell = loadResults().filter((r) => typeof r.assertion_count === "number" && r.assertion_count === 0 && !r.assertion_waived && p0.has(r.req_id));
+  if (shell.length) boom("P0 的用例断言数为 0: " + [...new Set(shell.map((r) => r.test_id))].join(",") + "（空壳用例不算通过；补断言，或在用例里写「- 断言: 无（<理由>）」并留 waived 痕迹）");
+  console.log("发布就绪：v" + ver + " / CHANGELOG 一致 / runbook " + steps.length + " 步含回滚 / 迁移 " + mig + " 对可回滚 / 无未关闭 blocker-major / P0 无用例空壳");
 }
 
 // ---------- 08-ops（运维就绪） ----------
@@ -582,19 +738,86 @@ function parseTap(file) {
   const runAt = new Date(statSync(file).mtimeMs).toISOString();
   return { cases, runAt };
 }
+function suggestMap(fmt, src) {
+  const cases = has("05-test/cases") ? readdirSync(P("05-test/cases")).filter((f) => f.endsWith(".md") && !/\.example\.md$/i.test(f)) : [];
+  const parsed = cases.map((f) => {
+    const body = text("05-test/cases/" + f);
+    const grab = (keys) => {
+      for (const k of keys) {
+        const m = body.match(new RegExp("^[ \\t]*-?[ \\t]*" + k + "[ \\t]*[:：][ \\t]*(.+?)[ \\t]*$", "m"));
+        if (m) return m[1].trim();
+      }
+      return null;
+    };
+    const list = (v) => String(v || "").split(/[,，、;；\s]+/).map((s) => s.trim()).filter(Boolean);
+    return {
+      file: "05-test/cases/" + f,
+      testId: (body.match(/^#\s+(T-[A-Za-z0-9_.-]+)/m) || [])[1] || f.replace(/\.md$/i, ""),
+      req: list(grab(["覆盖需求", "req"])),
+      acceptance: list(grab(["覆盖验收", "acceptance"])),
+      kind: grab(["类型", "kind"]),
+      invoke: grab(["执行", "invoke"]),
+      caseAuthor: (body.match(/^case_author:\s*(\S+)/m) || [])[1] || null,
+    };
+  });
+  const j = parseReport(fmt, src);
+  const tests = {}, stats = { high: 0, medium: 0, low: 0 };
+  for (const c of j.cases) {
+    const tail = String(c.id).split("#").pop();
+    let hit = parsed.find((p) => p.testId === c.name || p.testId === tail);
+    let level = hit ? "high" : null;
+    if (!hit) {
+      const lowName = String(c.name || c.id).toLowerCase();
+      hit = parsed.find((p) => lowName.includes(String(p.testId).toLowerCase()));
+      if (hit) level = "medium";
+    }
+    stats[level || "low"]++;
+    const entry = { test_id: hit ? hit.testId : "", req_id: hit && hit.req.length === 1 ? hit.req[0] : "", acceptance: hit && hit.acceptance.length === 1 ? hit.acceptance[0] : "",
+      kind: (hit && hit.kind) || "", invoke: (hit && hit.invoke) || "", evidence: hit && hit.req.length === 1 ? "06-evidence/" + hit.req[0] + "/" + hit.testId + ".log" : "",
+      case_author: (hit && hit.caseAuthor) || "", confidence: level || "low", case_file: hit ? hit.file : "" };
+    if (c.status === "skip") entry.waived = false;
+    tests[c.id] = entry;
+  }
+  return { map: { builder: "", verifier: "", case_author: "", commit: "", kind: "", invoke: "", req_rev: specRev(), tests }, stats, total: j.cases.length };
+}
+
 function cmdResult(args) {
-  let fmt = null, src = null, mapFile = null, out = null;
+  let fmt = null, src = null, mapFile = null, out = null, suggest = null;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--from") { fmt = args[i + 1]; src = args[i + 2]; i += 2; }
     else if (a === "--map") mapFile = args[++i];
     else if (a === "--out") out = args[++i];
+    else if (a === "--suggest-map") suggest = args[++i];
     else boom("未知参数: " + a);
+  }
+  if (suggest) {
+    if (fmt !== "junit" && fmt !== "tap") boom("--suggest-map 需要 --from junit|tap <报告>: 先给报告才知道有哪些用例");
+    if (!src) boom("--suggest-map 需要报告路径: judge.mjs result --from junit <报告> --suggest-map <草稿.json>");
+    const relp = (f) => {
+      if (isAbsolute(f)) return f;
+      const c = resolve(process.cwd(), f);
+      return existsSync(c) ? c : P(f);
+    };
+    const s = suggestMap(fmt, relp(src));
+    const dest = isAbsolute(suggest) ? suggest : resolve(process.cwd(), suggest);
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, JSON.stringify(s.map, null, 2) + "\n");
+    console.log("已写出映射草稿：" + dest + "（" + s.total + " 个用例）");
+    console.log("  按用例名对上 case 文件（high）: " + s.stats.high);
+    console.log("  只是名字里包含（medium，要人确认）: " + s.stats.medium);
+    console.log("  完全没对上（low）: " + s.stats.low);
+    console.log("草稿不是判定：空的 builder/verifier/commit/evidence 必须人填，填完再用 --map 导入。");
+    return;
   }
   if (fmt !== "junit" && fmt !== "tap") boom("--from 只支持 junit|tap: " + fmt + "（其它运行器请自己产出 15 列 json，字段见 05-test/results/README.md）");
   if (!src) boom("缺报告路径: judge.mjs result --from junit|tap <file> --map <file>");
   if (!mapFile) boom("缺 --map <file>: junit 只给用例名，REQ/验收项/角色一律不许猜");
-  const abs = (f) => (isAbsolute(f) ? f : P(f));
+  const abs = (f) => {
+    if (isAbsolute(f)) return f;
+    const c = resolve(process.cwd(), f);
+    return existsSync(c) ? c : P(f);
+  };
   src = abs(src); mapFile = abs(mapFile);
   if (out) out = abs(out);
   if (!existsSync(mapFile)) boom("映射文件不存在: " + mapFile);
@@ -637,6 +860,7 @@ function cmdResult(args) {
 
 // ---------- 变更请求（01-spec/changes/CR-*.md） ----------
 function specRev() {
+  if (!has("01-spec/requirement.md")) return 1;
   const m = text("01-spec/requirement.md").match(/^req_rev:\s*(\d+)/m);
   return m ? Number(m[1]) : 1;
 }
