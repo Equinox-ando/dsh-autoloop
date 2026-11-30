@@ -16,6 +16,12 @@ without a human until the gates are green.
 | bin/autoloop.mjs | `init` scaffold, `scan` inventory, `adopt` entry-point advice (`--explain`), `run` execute case commands (`--jobs N`), `status` records, `gate` runner, `next` what to green, `doctor` health, `report` acceptance (`--junit-out`) |
 | tests/cli.selftest.sh | 113 smoke checks of the CLI (runs in mktemp, never touches your repo) |
 
+## Roadmap
+
+[ROADMAP.md](ROADMAP.md) lists the capabilities that are *not* implemented yet, with the concrete
+judgement rule, files to touch, selftest cases and risks for each. Nothing in it changes current
+behaviour; it exists so the next slice is a decision, not a rediscovery.
+
 ## Exit codes
 
 | code | meaning |
