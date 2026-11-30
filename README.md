@@ -30,9 +30,30 @@ Callers must treat only 0 as success. 3 is not 0: it must carry a reason into AC
 ## Quick start
 
     npx dsh plugin --profile <non-desktop-profile> add dsh-autoloop
-    cd my-project && npx autoloop init
+    cd my-project && npx autoloop scan .     # see what init is about to touch
+    npx autoloop init                        # scans again, then copies the skeleton
     bash gates/gate.sh G0
 
+## Scanning before you adopt (brownfield)
+
+`autoloop scan [<dir>]` is read-only and answers "what am I plugging into":
+
+    npx autoloop scan .              # human report
+    npx autoloop scan . --json       # machine readable (same object)
+    npx autoloop scan . --write      # also save .autoloop/scan.json
+
+It reports git state (branch, dirty files, last commit date), whether the skeleton is
+already initialized, template conflicts (same-named file with *different* content, which
+`init` will therefore skip), language / package manager / lockfile, test frameworks
+(unit and e2e), CI and container evidence, existing docs with their h1/h2 headings, and
+suggestions: target, REQ granularity, which files belong in `shared_paths`, and which
+gates are already at risk.
+
+`init` runs the same scan **before** copying anything, so conflicts are named up front
+instead of showing up as an anonymous "skipped N files". It also writes
+`01-spec/doc-outline.seed.txt` from the headings of your existing docs: review it, then
+use it to fill `01-spec/doc-outline.txt` (the denominator of the G1 coverage check). The
+seed never overwrites the real outline, and nothing outside the skeleton is modified.
 ## Scope of L1
 
 Implemented judgments: G0 intake, G1 spec, G3 plan, G4 node, G6 traceability+defects,

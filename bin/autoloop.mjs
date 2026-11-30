@@ -13,6 +13,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { detectScan, renderScan, saveScan, writeDocOutlineSeed } from "../lib/scan.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TEMPLATES = path.resolve(HERE, "..", "templates");
@@ -20,12 +21,14 @@ const BUNDLED_GATES = ["gate.sh", "judge.mjs"];
 const PLACEHOLDER = "<待填";
 
 function parseArgv(argv) {
-  const out = { _: [], dir: process.cwd(), force: false, node: null };
+  const out = { _: [], dir: process.cwd(), force: false, node: null, json: false, write: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--dir") { out.dir = path.resolve(argv[++i] ?? "."); }
     else if (a === "--node") { out.node = argv[++i] ?? null; }
     else if (a === "--force") { out.force = true; }
+    else if (a === "--json") { out.json = true; }
+    else if (a === "--write") { out.write = true; }
     else if (a === "-h" || a === "--help") { out.help = true; }
     else { out._.push(a); }
   }
@@ -45,7 +48,8 @@ function usage() {
   console.log([
     "autoloop - dsh-autoloop 骨架与门禁入口",
     "",
-    "  autoloop init   [<dir>] [--force]          复制骨架（不覆盖已有文件；默认当前目录）",
+    "  autoloop scan   [<dir>] [--json] [--write]  接入前体检：git / 冲突 / 技术栈 / 测试 / 文档标题（只读）",
+    "  autoloop init   [<dir>] [--force]          先体检再复制骨架（不覆盖已有文件；默认当前目录）",
     "  autoloop status [--dir <path>]             看最近门禁记录与剩余占位",
     "  autoloop gate <G0..G11> [--node <id>]      转调 gates/gate.sh",
     "  autoloop next   [--dir <path>]             下一个该变绿的门（读 gate.json 算出来）",
@@ -58,6 +62,24 @@ function usage() {
   ].join("\n"));
 }
 
+function templatePaths() {
+  const files = fs.existsSync(TEMPLATES) ? walk(TEMPLATES, "", []) : [];
+  return files.concat(BUNDLED_GATES.map((n) => "gates/" + n));
+}
+
+function cmdScan(opts) {
+  const rep = detectScan(opts.dir, { templateFiles: templatePaths(), templateRoot: TEMPLATES, gatesRoot: path.resolve(HERE, "..", "gates") });
+  if (opts.json) {
+    console.log(JSON.stringify(rep, null, 2));
+    if (opts.write) console.error("[autoloop] 已写入 " + saveScan(opts.dir, rep));
+    process.exit(0);
+  }
+  for (const line of renderScan(rep)) console.log(line);
+  if (opts.write) console.log("\n[autoloop] 已写入 " + saveScan(opts.dir, rep));
+  else console.log("\n（只读：加 --write 保存到 .autoloop/scan.json）");
+  process.exit(0);
+}
+
 function cmdInit(opts) {
   if (!fs.existsSync(TEMPLATES)) {
     console.error("[autoloop] 找不到 templates 目录：" + TEMPLATES);
@@ -65,6 +87,9 @@ function cmdInit(opts) {
   }
   const dest = opts.dir;
   fs.mkdirSync(dest, { recursive: true });
+  const report = detectScan(dest, { templateFiles: templatePaths(), templateRoot: TEMPLATES, gatesRoot: path.resolve(HERE, "..", "gates") });
+  for (const line of renderScan(report)) console.log(line);
+  console.log("");
   const files = walk(TEMPLATES, "", []);
   let created = 0;
   const skipped = [];
@@ -95,14 +120,18 @@ function cmdInit(opts) {
   if (!fs.existsSync(gateFile)) {
     fs.writeFileSync(gateFile, JSON.stringify({ records: [], updated: null }, null, 2) + "\n");
   }
+  try { saveScan(dest, report); } catch (e) { console.error("[autoloop] 写 scan.json 失败：" + e.message); }
+  const seed = writeDocOutlineSeed(dest, report.docs.headings);
   console.log("[autoloop] 骨架就绪：" + dest);
   console.log("  新建 " + created + " 个文件" + (skipped.length ? "，跳过已存在 " + skipped.length + " 个" : ""));
   console.log("");
+  console.log("建议 target：" + report.suggest.target + (report.suggest.targetWhy.length ? "（依据: " + report.suggest.targetWhy.join("；") + "）" : "（未发现 CI/容器证据）"));
   console.log("下一步：");
   console.log("  1. 把源文档放进 00-docs/（这就是覆盖率的分母）");
   console.log("  2. 填 01-spec/brief.md（含 target）、decisions.md、env-allowlist.md");
   console.log("  3. 生成 01-spec/doc-outline.txt 与 doc-map.md");
   console.log("  4. bash gates/gate.sh G0");
+  if (seed) console.log("  提示：文档标题已抽到 " + seed.slice(dest.length + 1) + "，核对后覆盖 01-spec/doc-outline.txt（G1 的覆盖率分母）");
   if (skipped.length) {
     console.log("");
     console.log("跳过的文件（已存在，未覆盖）：" + skipped.slice(0, 8).join(", ") + (skipped.length > 8 ? " ..." : ""));
@@ -432,6 +461,7 @@ function cmdReport(opts) {
 const opts = parseArgv(process.argv.slice(2));
 const cmd = opts._[0];
 if (opts.help || !cmd || cmd === "help") { usage(); process.exit(0); }
+if (cmd === "scan") { if (opts._[1]) opts.dir = path.resolve(opts._[1]); cmdScan(opts); }
 if (cmd === "init") { if (opts._[1]) opts.dir = path.resolve(opts._[1]); cmdInit(opts); process.exit(0); }
 if (cmd === "status") { cmdStatus(opts); process.exit(0); }
 if (cmd === "gate") { cmdGate(opts); }

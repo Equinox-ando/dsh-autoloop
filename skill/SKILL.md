@@ -164,6 +164,8 @@ monitoring.md 五件事齐、日志字段 ≥4、备份恢复到临时库真跑�
     node gates/judge.mjs baseline --write   # 第一次锁定基线，之后 --check
     bash gates/gate.sh G7
     bash 08-delivery/run-all.sh            # 一次跑完 G0–G11（G4 逐节点）
+    npx autoloop scan <repo>               # 接入前体检（只读）：git/冲突/技术栈/测试/文档标题
+    npx autoloop scan <repo> --json --write # 机器可读 + 存 .autoloop/scan.json
     npx autoloop next                      # 下一个该变绿的门
     npx autoloop doctor                    # 环境/仓库体检
     npx autoloop report                    # 只有 G6 绿才出 ACCEPTANCE.md
