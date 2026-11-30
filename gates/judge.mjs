@@ -141,19 +141,20 @@ function cmdSpec() {
       }
     }
   }
-  // scan 阶段 agent 读码产出只是初稿：S1 必须复核成 01-spec/code-read.md
-  if (has(".autoloop/agent-read.json")) {
+  // scan 阶段的读码产出（agent 初稿 / native 提交）都要在 01-spec/code-read.md 有正式记录
+  const draftFiles = [".autoloop/agent-read.json", ".autoloop/code-read.json"];
+  for (const draftFile of draftFiles) {
+    if (!has(draftFile)) continue;
     let draft = null;
-    try { draft = JSON.parse(text(".autoloop/agent-read.json")); }
-    catch (e) { boom(".autoloop/agent-read.json 不是合法 JSON: " + e.message); }
+    try { draft = JSON.parse(text(draftFile)); }
+    catch (e) { boom(draftFile + " 不是合法 JSON: " + e.message); }
     const mods = (draft && Array.isArray(draft.modules) ? draft.modules : [])
       .map((m) => String(m.dir || "").replace(/\\/g, "/").replace(/\/+$/, "")).filter(Boolean);
-    if (mods.length) {
-      if (!has("01-spec/code-read.md")) boom("agent 读码初稿存在，但缺 01-spec/code-read.md：初稿未复核不算读过（S1 逐模块核对后写正式结论）");
-      const body = text("01-spec/code-read.md");
-      const miss = mods.filter((d) => !body.includes(d) && !body.includes(d.split("/").pop()));
-      if (miss.length) boom("01-spec/code-read.md 没覆盖 agent 初稿里的 " + miss.length + " 个模块，例如: " + miss.slice(0, 3).join(" / "));
-    }
+    if (!mods.length) continue;
+    if (!has("01-spec/code-read.md")) boom("读码产出 " + draftFile + " 存在，但缺 01-spec/code-read.md：初稿未复核不算读过（S1 逐模块核对后写正式结论）");
+    const body = text("01-spec/code-read.md");
+    const miss = mods.filter((d) => !body.includes(d) && !body.includes(d.split("/").pop()));
+    if (miss.length) boom("01-spec/code-read.md 没覆盖 " + draftFile + " 里的 " + miss.length + " 个模块，例如: " + miss.slice(0, 3).join(" / "));
   }
   // P0 未决
   if (has("01-spec/open-questions.md")) {

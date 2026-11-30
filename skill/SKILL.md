@@ -195,7 +195,7 @@ Go（cmd/internal/pkg 的子目录）、monorepo（packages/* apps/*）、Python
 记录由 gate.sh 自己写进 .autoloop/gate.json（含 run-all.sh 直调的场合），最多留 200 条。
 不要手工改这个文件，也不要转述它：门禁结论只能来自退出码。
 
-### 读代码：brief 与 agent 两模式
+### 读代码：brief、agent 与 native 三模式
 
 默认 `scan.codeReading = "brief"`：scan 只出任务书（`.autoloop/read-list.json` + `01-spec/code-map.draft.md`），S1 由代理逐文件读。想让 scan 先跑一遍，就配外部 runner：
 
@@ -204,7 +204,12 @@ Go（cmd/internal/pkg 的子目录）、monorepo（packages/* apps/*）、Python
 
 runner 协议：stdin 收任务书 JSON，stdout 只回一个 JSON 对象，不要 markdown 围栏：
 `{summary, modules:[{dir,responsibility,behaviors,references,uncertainties}], open_questions}`；
-环境变量 `AUTOLOOP_READ_LIST` 指向任务书文件。命令行覆盖：`--brief` / `--agent` / `--agent-command "<cmd>"`（空值=清空）/ `--agent-timeout <ms>`。
+环境变量 `AUTOLOOP_READ_LIST` 指向任务书文件。命令行覆盖：`--brief` / `--agent` / `--native` / `--agent-command "<cmd>"`（空值=清空）/ `--agent-timeout <ms>`。
+
+第三种 `scan.codeReading = "native"`：不派外部命令，读码由本插件的模型工具驱动——
+`autoloop_scan`（出报告）、`autoloop_read_code`（写并返回任务书）、`autoloop_write_code_read`（校验覆盖后写 `01-spec/code-read.md` + `.autoloop/code-read.json`）、`autoloop_gate`（跑一道门，只回报退出码）。
+在 DSH 会话里的读码顺序就是：scan -> read_code -> 真的把文件读完 -> write_code_read -> gate。
+提交时少于 200 字、或漏掉某个模块，工具会拒绝且不落盘（ok:false）；工具从不自己判定通过与否——判定只来自 `gates/gate.sh` 的退出码。
 
 产物是**初稿**（`.autoloop/agent-read.json`、`01-spec/code-read.draft.md`，`reviewed:false`），不是证据：S1 必须逐条核对后写 `01-spec/code-read.md`，G1 才放行。
 runner 超时、非 0 退出、输出不是 JSON、modules 为空、一个模块都对不上 → **退出码 2**，写 `.autoloop/agent-read.last.log`，并删掉上一轮初稿（旧产物不许冒充这次的结果）；

@@ -25,7 +25,7 @@ const BUNDLED_GATES = ["gate.sh", "judge.mjs"];
 const PLACEHOLDER = "<待填";
 
 function parseArgv(argv) {
-  const out = { _: [], dir: process.cwd(), force: false, node: null, json: false, write: false, draft: false, configPath: null, src: [], modulesGlobs: [], docsDirs: [], depth: 0, agent: false, brief: false, agentCommand: null, agentTimeout: 0 };
+  const out = { _: [], dir: process.cwd(), force: false, node: null, json: false, write: false, draft: false, configPath: null, src: [], modulesGlobs: [], docsDirs: [], depth: 0, agent: false, brief: false, native: false, agentCommand: null, agentTimeout: 0 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--dir") { out.dir = path.resolve(argv[++i] ?? "."); }
@@ -41,6 +41,7 @@ function parseArgv(argv) {
     else if (a === "--depth") { const v = Number(argv[++i]); if (Number.isInteger(v) && v > 0) out.depth = v; }
     else if (a === "--agent") { out.agent = true; }
     else if (a === "--brief") { out.brief = true; }
+    else if (a === "--native") { out.native = true; }
     else if (a === "--agent-command") { out.agentCommand = argv[++i] ?? null; }
     else if (a === "--agent-timeout") { const v = Number(argv[++i]); if (Number.isInteger(v) && v >= 30000) out.agentTimeout = v; }
     else if (a === "-h" || a === "--help") { out.help = true; }
@@ -62,7 +63,7 @@ function usage() {
   console.log([
     "autoloop - dsh-autoloop 骨架与门禁入口",
     "",
-    "  autoloop scan   [<dir>] [--json] [--write] [--draft] [--brief|--agent]",
+    "  autoloop scan   [<dir>] [--json] [--write] [--draft] [--brief|--agent|--native]",
     "                            接入前体检：git / 冲突 / 技术栈 / 测试 / 文档标题 / 模块 / 读码任务书",
     "  autoloop init   [<dir>] [--force]          先体检再复制骨架（不覆盖已有文件；默认当前目录）",
     "  autoloop status [--dir <path>]             看最近门禁记录与剩余占位",
@@ -74,8 +75,8 @@ function usage() {
     "",
     "  配置：项目根放 autoloop.config.json（sourceRoots / modules.globs / testGlobs / docsDirs / aliases / exclude / maxDepth）",
     "        或命令行覆盖：--config <file> --src <dir>（可重复）--modules-glob <g>（可重复）--docs-dir <dir>（可重复）--depth <n>",
-    "  读码：scan.codeReading = brief | agent；agent 要配 scan.agent.command（stdin 收任务书、stdout 回 JSON）",
-    "        CLI 覆盖：--brief / --agent / --agent-command \"<cmd>\" / --agent-timeout <ms>",
+    "  读码：scan.codeReading = brief | agent | native；native 由 DSH 里的 autoloop_* 工具驱动，CLI 只写任务书",
+    "        CLI 覆盖：--brief / --agent / --native / --agent-command \"<cmd>\" / --agent-timeout <ms>",
     "",
     "退出码：0 通过 / 1 不通过 / 2 无法判定 / 3 不适用（条件门）。",
     "2 与 3 都不是 0：判不了就必须说判不了。",
@@ -90,7 +91,7 @@ function templatePaths() {
 function scanOptions(opts) {
   const info = loadConfig(opts.dir, {
     configPath: opts.configPath, srcRoots: opts.src, modulesGlobs: opts.modulesGlobs, docsDirs: opts.docsDirs, depth: opts.depth,
-    codeReading: opts.agent ? "agent" : opts.brief ? "brief" : undefined,
+    codeReading: opts.native ? "native" : opts.agent ? "agent" : opts.brief ? "brief" : undefined,
     agentCommand: opts.agentCommand,
     agentTimeout: opts.agentTimeout || 0,
   });
@@ -113,6 +114,11 @@ function runCodeReading(opts, so, rep, reason) {
   const map = writeCodeMapDraft(opts.dir, rl);
   lines.push("[autoloop] 读码任务书 " + rel(rlFile) + "（" + readListSummary(rl) + "）");
   if (map) lines.push("[autoloop] 代码地图草稿 " + rel(map));
+  if (mode === "native") {
+    lines.push("  模式 native：读码由 DSH 里的 autoloop_* 工具驱动（CLI 无模型，只写任务书）");
+    lines.push("  下一步：在会话里调 autoloop_read_code 拿任务书，读完后调 autoloop_write_code_read 提交 01-spec/code-read.md");
+    return { rl, rc: 0, lines };
+  }
   if (mode !== "agent") {
     lines.push("  模式 brief：S1 由读码代理逐文件读，读完写 01-spec/code-read.md（模块 -> 读过的文件 -> 结论 -> 不确定项），REQ 带 - 依据: code:<path>");
     return { rl, rc: 0, lines };

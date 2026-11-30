@@ -124,6 +124,17 @@ jplan() { bash -c "cd '$JT' && node gates/judge.mjs plan" 2>&1; }
 expect "读码清单有记录 -> G3 绿" 0 jplan
 printf '# 读码结论\n\n（漏了模块）\n' > "$JT/01-spec/code-read.md"
 expect "读码清单没记录 -> G3 红" 1 jplan
+
+printf '{"scan":{"codeReading":"native"}}\n' > "$JT/autoloop.config.json"
+out="$(node "$BIN" scan --dir "$JT" 2>&1)"; rc=$?
+if [ "$rc" -eq 0 ]; then pass=$((pass + 1)); printf 'OK   [rc=0] native 模式 scan 不需要外部 runner\n'; else fail=$((fail + 1)); printf 'BAD  native 模式 scan 应为 rc=0，实际 %s\n    %s\n' "$rc" "$out"; fi
+expect_contains "native 模式指向原生工具" "autoloop_read_code" "$out"
+printf '# 读码结论\n\n## src/orders\n- 只有 list()\n' > "$JT/01-spec/code-read.md"
+printf '{"version":1,"at":"x","mode":"native","modules":[{"dir":"src/orders"}]}\n' > "$JT/.autoloop/code-read.json"
+expect "native 提交覆盖模块 -> G1 绿" 0 jspec
+printf '{"version":1,"at":"x","mode":"native","modules":[{"dir":"src/other"}]}\n' > "$JT/.autoloop/code-read.json"
+expect "native 提交漏模块 -> G1 红" 1 jspec
+rm -f "$JT/.autoloop/code-read.json"
 rm -rf "$JT"
 
 printf '\n通过 %s / 失败 %s\n' "$pass" "$fail"

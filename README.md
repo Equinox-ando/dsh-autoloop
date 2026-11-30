@@ -112,7 +112,7 @@ monorepos (`packages/*`, `apps/*`), Python (`src/<pkg>`).
 When the walk is cut by the depth limit or the 4000-file cap the report says
 `已到深度上限 ...`: conclusions hold for what was scanned, and *not scanned* is printed,
 never silently treated as *absent*.
-## Code reading: brief vs agent
+## Code reading: brief, agent, native
 
 `scan` (and therefore `init`) always writes a reading assignment:
 
@@ -129,8 +129,9 @@ Who does the reading is a config choice:
 | --- | --- | --- |
 | `brief` (default) | writes the assignment only | a reading agent reads the files and writes `01-spec/code-read.md`: module -> files read -> conclusion -> uncertainty. Each REQ gets `- 依据: code:<path>#Lx-Ly` (or `doc:<section>`) |
 | `agent` | runs `scan.agent.command`, feeds the assignment as JSON on stdin, expects one JSON object back | reviews that draft item by item and still writes `01-spec/code-read.md` |
+| `native` | writes the assignment only; the reading is then driven by the plugin's model tools inside DSH (no external command) | calls `autoloop_read_code`, reads every file for real, submits through `autoloop_write_code_read` |
 
-CLI overrides, in order of precedence over the file: `--brief`, `--agent`,
+CLI overrides, in order of precedence over the file: `--brief`, `--agent`, `--native`,
 `--agent-command "<cmd>"` (an empty value clears the command), `--agent-timeout <ms>`.
 
 The runner contract: stdin is the assignment; stdout is exactly one JSON object, no
@@ -154,6 +155,26 @@ Agent output is a draft (`reviewed: false`), never evidence. G1 checks facts onl
 count as reading); G3 requires every module in the read-list to appear in
 `code-read.md`. Whether the reading is *correct* is not machine-checkable - that stays
 with the verifier.
+
+### mode native: no external command
+
+`codeReading: "native"` keeps the whole loop inside DSH: the plugin registers four
+model tools and the agent in the current session does the reading.
+
+| tool | what it does |
+| --- | --- |
+| `autoloop_scan` | scan the project and return the same report the CLI prints (`write: true` also saves `.autoloop/scan.json`) |
+| `autoloop_read_code` | write `.autoloop/read-list.json` + `01-spec/code-map.draft.md` and return the reading assignment to the model |
+| `autoloop_write_code_read` | validate coverage, then write `01-spec/code-read.md` and `.autoloop/code-read.json` |
+| `autoloop_gate` | run one gate (`G0`..`G11`, optional `node`) and return its exit code, verdict and detail |
+
+`autoloop_write_code_read` refuses (`ok: false`, nothing written) when the markdown is
+shorter than 200 characters or omits any module: "not written" must never read as
+"read". Native tools do not decide verdicts - `autoloop_gate` only reports the exit
+code of `gates/gate.sh`, which is the same contract as the CLI.
+
+    { "scan": { "codeReading": "native" } }
+
 ## Scope of L1
 
 Implemented judgments: G0 intake, G1 spec, G3 plan, G4 node, G6 traceability+defects,
