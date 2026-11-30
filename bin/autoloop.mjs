@@ -14,6 +14,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { detectScan, renderScan, saveScan, writeDocOutlineSeed } from "../lib/scan.mjs";
+import { writeDrafts } from "../lib/layout.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TEMPLATES = path.resolve(HERE, "..", "templates");
@@ -21,7 +22,7 @@ const BUNDLED_GATES = ["gate.sh", "judge.mjs"];
 const PLACEHOLDER = "<待填";
 
 function parseArgv(argv) {
-  const out = { _: [], dir: process.cwd(), force: false, node: null, json: false, write: false };
+  const out = { _: [], dir: process.cwd(), force: false, node: null, json: false, write: false, draft: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--dir") { out.dir = path.resolve(argv[++i] ?? "."); }
@@ -29,6 +30,7 @@ function parseArgv(argv) {
     else if (a === "--force") { out.force = true; }
     else if (a === "--json") { out.json = true; }
     else if (a === "--write") { out.write = true; }
+    else if (a === "--draft") { out.draft = true; }
     else if (a === "-h" || a === "--help") { out.help = true; }
     else { out._.push(a); }
   }
@@ -48,7 +50,7 @@ function usage() {
   console.log([
     "autoloop - dsh-autoloop 骨架与门禁入口",
     "",
-    "  autoloop scan   [<dir>] [--json] [--write]  接入前体检：git / 冲突 / 技术栈 / 测试 / 文档标题（只读）",
+    "  autoloop scan   [<dir>] [--json] [--write] [--draft]  接入前体检：git / 冲突 / 技术栈 / 测试 / 文档标题 / 模块草稿",
     "  autoloop init   [<dir>] [--force]          先体检再复制骨架（不覆盖已有文件；默认当前目录）",
     "  autoloop status [--dir <path>]             看最近门禁记录与剩余占位",
     "  autoloop gate <G0..G11> [--node <id>]      转调 gates/gate.sh",
@@ -72,11 +74,16 @@ function cmdScan(opts) {
   if (opts.json) {
     console.log(JSON.stringify(rep, null, 2));
     if (opts.write) console.error("[autoloop] 已写入 " + saveScan(opts.dir, rep));
+    if (opts.draft) { const d = writeDrafts(opts.dir, rep.layout, rep.docs.headings); console.error("[autoloop] 草稿：" + (d ? d.reqFile + " / " + d.planFile : "未生成（无模块或骨架未初始化）")); }
     process.exit(0);
   }
   for (const line of renderScan(rep)) console.log(line);
   if (opts.write) console.log("\n[autoloop] 已写入 " + saveScan(opts.dir, rep));
-  else console.log("\n（只读：加 --write 保存到 .autoloop/scan.json）");
+  else console.log("\n（只读：加 --write 保存到 .autoloop/scan.json，加 --draft 生成计划草稿）");
+  if (opts.draft) {
+    const d = writeDrafts(opts.dir, rep.layout, rep.docs.headings);
+    console.log(d ? "[autoloop] 草稿已生成：" + d.reqFile + "\n          " + d.planFile + "\n          （" + d.modules + " 个模块；<待填> 必须读代码后填成行为断言，草稿不能直接冻结）" : "[autoloop] 未生成草稿：没有识别到模块，或 01-spec/ 03-plan/ 尚未初始化");
+  }
   process.exit(0);
 }
 
@@ -122,6 +129,7 @@ function cmdInit(opts) {
   }
   try { saveScan(dest, report); } catch (e) { console.error("[autoloop] 写 scan.json 失败：" + e.message); }
   const seed = writeDocOutlineSeed(dest, report.docs.headings);
+  const drafts = writeDrafts(dest, report.layout, report.docs.headings);
   console.log("[autoloop] 骨架就绪：" + dest);
   console.log("  新建 " + created + " 个文件" + (skipped.length ? "，跳过已存在 " + skipped.length + " 个" : ""));
   console.log("");
@@ -132,6 +140,7 @@ function cmdInit(opts) {
   console.log("  3. 生成 01-spec/doc-outline.txt 与 doc-map.md");
   console.log("  4. bash gates/gate.sh G0");
   if (seed) console.log("  提示：文档标题已抽到 " + seed.slice(dest.length + 1) + "，核对后覆盖 01-spec/doc-outline.txt（G1 的覆盖率分母）");
+  if (drafts) console.log("  提示：已按 " + drafts.modules + " 个模块生成 " + drafts.reqFile.slice(dest.length + 1) + " 与 " + drafts.planFile.slice(dest.length + 1) + "（草稿含 <待填>，填完再并入正式 spec）");
   if (skipped.length) {
     console.log("");
     console.log("跳过的文件（已存在，未覆盖）：" + skipped.slice(0, 8).join(", ") + (skipped.length > 8 ? " ..." : ""));

@@ -41,6 +41,7 @@ Callers must treat only 0 as success. 3 is not 0: it must carry a reason into AC
     npx autoloop scan .              # human report
     npx autoloop scan . --json       # machine readable (same object)
     npx autoloop scan . --write      # also save .autoloop/scan.json
+    npx autoloop scan . --draft      # also write module-derived spec/plan drafts
 
 It reports git state (branch, dirty files, last commit date), whether the skeleton is
 already initialized, template conflicts (same-named file with *different* content, which
@@ -54,6 +55,26 @@ instead of showing up as an anonymous "skipped N files". It also writes
 `01-spec/doc-outline.seed.txt` from the headings of your existing docs: review it, then
 use it to fill `01-spec/doc-outline.txt` (the denominator of the G1 coverage check). The
 seed never overwrites the real outline, and nothing outside the skeleton is modified.
+
+### L4: a plan draft from the module graph
+
+Layer 4 reads structure, not intent. It finds the source root (`src`/`lib`/`app`/`internal`/
+`cmd`/`pkg`/`packages`), enumerates modules, attributes existing test files to modules,
+tracks relative imports between modules (`from "../x"`, `require("../x")`) and reports
+import cycles. From that it writes two drafts:
+
+- `01-spec/requirement.draft.md` - one REQ per module: source, priority, then `<待填>` for
+  the statement and the acceptance item. The placeholders are deliberate: a rule can see
+  that `src/orders` exists, not what a correct order is. `G1` stays red until a human or
+  agent reads the code and writes a behaviour assertion.
+- `03-plan/plan.draft.yaml` - one node per module with `write_paths: [<module>/, 05-test/cases/T-00X.md]`,
+  `deps: []` (import edges are printed as comments only; whether they are prerequisites is
+  a design decision, not a graph fact).
+
+Nothing is merged automatically: drafts never overwrite `requirement.md` / `plan.yaml`,
+and copying a draft verbatim still fails G1 on `<待填>`. `init` generates both drafts when it
+finds modules; `scan --draft` regenerates them for an already-initialized repo.
+
 ## Scope of L1
 
 Implemented judgments: G0 intake, G1 spec, G3 plan, G4 node, G6 traceability+defects,

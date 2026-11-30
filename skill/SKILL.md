@@ -166,9 +166,14 @@ monitoring.md 五件事齐、日志字段 ≥4、备份恢复到临时库真跑�
     bash 08-delivery/run-all.sh            # 一次跑完 G0–G11（G4 逐节点）
     npx autoloop scan <repo>               # 接入前体检（只读）：git/冲突/技术栈/测试/文档标题
     npx autoloop scan <repo> --json --write # 机器可读 + 存 .autoloop/scan.json
+    npx autoloop scan <repo> --draft       # 按模块生成 requirement.draft.md + plan.draft.yaml
     npx autoloop next                      # 下一个该变绿的门
     npx autoloop doctor                    # 环境/仓库体检
     npx autoloop report                    # 只有 G6 绿才出 ACCEPTANCE.md
+
+`scan --draft`（或 `init`）会按模块生成 `01-spec/requirement.draft.md` 与 `03-plan/plan.draft.yaml`：
+草稿里的 `<待填>` 是故意的——规则只能看到模块存在，看不到行为对不对。并入正式 spec 前必须读代码，
+把陈述与 A1 改成可判真假的行为断言；直接抄草稿过不了 G1。
 
 记录由 gate.sh 自己写进 .autoloop/gate.json（含 run-all.sh 直调的场合），最多留 200 条。
 不要手工改这个文件，也不要转述它：门禁结论只能来自退出码。
