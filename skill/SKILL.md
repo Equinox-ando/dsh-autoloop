@@ -281,3 +281,31 @@ trace 会拦下 req_rev 过期的结果行（旧证据不许继续冒充有效�
 blocker/major 必须有：失败现场 commit、失败证据文件（真实存在）、修复 commit、能跑的回归用例（结果必须 pass）。
 git 仓库里还会校验 fail_commit 是 fixed_commit 的严格祖先 —— 拿修复后的提交冒充红会被拦。
 minor 只要求复现步骤与关闭人。
+
+## 12. 判断接入场景（adopt，只读建议）
+
+拿到一个陌生仓库，先用 adopt 把「机器能看到的资产」和「人知道的意图」分开：
+
+    autoloop adopt [<dir>] [--intent greenfield|extend|bugfix|test-only] [--json] [--write]
+
+- 资产（机器判定）：00-docs 真文档数（模板 README 不算）、模块与源文件数、测试框架、
+  已有 results/cases/defects/CR、骨架是否初始化、是否 git 仓。
+- 意图（人声明）：`--intent` 或 01-spec/brief.md 的 `- intent:`；都没写时 adopt 按资产推断并提示。
+
+| 场景 | 资产 + 意图 | 建议 provenance | 第一道会拦它的门 |
+| --- | --- | --- | --- |
+| S1 | 只有文档（绿地） | doc | G1：缺 doc-outline / REQ |
+| S2 | 文档 + 用例文档，没代码 | doc | G1：results 缺真实证据 |
+| S3 | 文档 + 代码 | mixed | G1：代码侧没读 |
+| S4 | 只有代码 | code | G1：缺 code-outline / code-read |
+| S5 | 存量系统加/改功能 | mixed（无文档时 code） | G6：缺变更请求 |
+| S6 | 修缺陷 | mixed（无文档时 code） | G6：缺陷缺真实红 |
+| S7 | 基本完成，只补测试 | code | G1：反向 REQ 缺（证据没有分母） |
+
+退出码：0 分类成功 / 2 没有可分类的资产（S0）。**adopt 不产生任何判定**：
+G0 只在 .autoloop/adopt.json 与 brief.md 的 provenance 不一致时打印一条非阻断提示，
+门禁从不读分类结果。场景选错是人的决定，靠后面门红来暴露，不靠 adopt 兜底。
+
+配套：init / scan --write 会在有模块时写 01-spec/code-outline.seed.txt（一行一个模块）。
+核对（删掉不该出现的目录）后改名 code-outline.txt，G0 才认；种子文件本身不算分母。
+

@@ -8,13 +8,13 @@ without a human until the gates are green.
 
 | Path | Role |
 | --- | --- |
-| lib/index.js | host half: registers the runtime skill on load |
+| lib/index.js | host half: registers the runtime skill on load, and in native mode the model tools |
 | skill/SKILL.md | the operating procedure the agent follows |
 | templates/ | 34 project artifacts (spec, plan, perf, defects, runbook, ops, retire...) + 3 reference project gates |
 | gates/gate.sh | entry point: one gate per call, four exit codes |
 | gates/judge.mjs | the mechanical judgments (spec/plan/trace/node/baseline/perf/defects/release/ops/retire) |
-| bin/autoloop.mjs | `init` scaffold, `status` records, `gate` runner, `next` what to green, `doctor` health, `report` acceptance |
-| tests/cli.selftest.sh | 52 smoke checks of the CLI (runs in mktemp, never touches your repo) |
+| bin/autoloop.mjs | `init` scaffold, `scan` inventory, `adopt` entry-point advice, `status` records, `gate` runner, `next` what to green, `doctor` health, `report` acceptance |
+| tests/cli.selftest.sh | 63 smoke checks of the CLI (runs in mktemp, never touches your repo) |
 
 ## Exit codes
 
@@ -57,6 +57,9 @@ instead of showing up as an anonymous "skipped N files". It also writes
 `01-spec/doc-outline.seed.txt` from the headings of your existing docs: review it, then
 use it to fill `01-spec/doc-outline.txt` (the denominator of the G1 coverage check). The
 seed never overwrites the real outline, and nothing outside the skeleton is modified.
+When modules are found it also writes `01-spec/code-outline.seed.txt` (one module directory
+per line): rename it to `code-outline.txt` for `provenance: code | mixed`. Both seeds are
+inputs, not verdicts - G0 stays red until the human-reviewed file is in place.
 
 ### L4: a plan draft from the module graph
 
@@ -76,6 +79,36 @@ import cycles. From that it writes two drafts:
 Nothing is merged automatically: drafts never overwrite `requirement.md` / `plan.yaml`,
 and copying a draft verbatim still fails G1 on `<待填>`. `init` generates both drafts when it
 finds modules; `scan --draft` regenerates them for an already-initialized repo.
+
+## Choosing an entry point: adopt
+
+`autoloop adopt [<dir>]` is read-only advice, never a gate. It separates what the tool can
+see from what only you know:
+
+- **assets** (machine): docs in `00-docs` (the template README does not count), modules and
+  source files, test frameworks, existing results / cases / defects / change requests,
+  whether the skeleton is initialized, whether git is a repository.
+- **intent** (human): `greenfield | extend | bugfix | test-only`, from `--intent <kind>` or
+  `- intent:` in `01-spec/brief.md`. Without it adopt infers from assets and says so.
+
+    npx autoloop adopt .                          # scenario, provenance, missing, next steps
+    npx autoloop adopt . --intent bugfix --json    # machine readable
+    npx autoloop adopt . --write                  # save .autoloop/adopt.json (still no verdict)
+
+| scenario | assets + intent | suggested provenance | first gate that objects |
+| --- | --- | --- | --- |
+| S1 | docs, greenfield | doc | G1: needs doc-outline + REQ |
+| S2 | docs + test docs, no code | doc | G1: needs results with real evidence |
+| S3 | docs + code | mixed | G1: code side has not been read |
+| S4 | code only | code | G1: needs code-outline + code-read |
+| S5 | extending existing code | mixed, code when docs are absent | G6: change request missing |
+| S6 | bugfix | mixed when docs exist, code otherwise | G6: defect lacks a real red run |
+| S7 | test-only finish | code | G1: reverse REQ missing (evidence has no denominator) |
+
+Exit codes: 0 classified, 2 nothing to classify (S0: no docs and no code). The result never
+feeds a gate. G0 only prints a non-blocking note when `.autoloop/adopt.json` disagrees with
+`provenance:` in `01-spec/brief.md`: a wrong classification is a human decision the gates
+catch later, not something adopt can prevent.
 
 ## Configuring the scan
 
@@ -158,11 +191,13 @@ with the verifier.
 
 ### mode native: no external command
 
-`codeReading: "native"` keeps the whole loop inside DSH: the plugin registers four
-model tools and the agent in the current session does the reading.
+`codeReading: "native"` keeps the whole loop inside DSH: the plugin registers five
+model tools and the agent in the current session does the reading (plus one read-only
+classification tool that is available regardless of mode).
 
 | tool | what it does |
 | --- | --- |
+| `autoloop_adopt` | classify the scenario from assets + `intent` and return the same advice the CLI prints (`write: true` saves `.autoloop/adopt.json`); never a verdict |
 | `autoloop_scan` | scan the project and return the same report the CLI prints (`write: true` also saves `.autoloop/scan.json`) |
 | `autoloop_read_code` | write `.autoloop/read-list.json` + `01-spec/code-map.draft.md` and return the reading assignment to the model |
 | `autoloop_write_code_read` | validate coverage, then write `01-spec/code-read.md` and `.autoloop/code-read.json` |
@@ -198,6 +233,10 @@ Adopting an existing codebase needs four things a greenfield run never asks for:
    as a red run.
 
 ## Scope of L1
+
+Entry-point selection ships as `autoloop adopt` (CLI + `autoloop_adopt` tool): it reads assets,
+takes `intent` from the human, and prints scenario / suggested provenance / missing artifacts /
+next commands. It never decides a gate.
 
 Implemented judgments: G0 intake (with provenance), G1 spec (doc/code/mixed denominators), G3 plan,
 G4 node, G6 traceability+defects+change-requests, G7 baseline, G9/G10/G11 conditional. Original list:

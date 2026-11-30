@@ -2,6 +2,7 @@
 
 - target: local        # local | service | production；决定 G9/G10/G11 是必跑还是 exit 3
 - provenance: doc      # doc | code | mixed；真值来源。doc=文档当分母；code=只有代码的存量项目，用 code-outline 当分母；mixed=两者都要
+- intent:              # greenfield | extend | bugfix | test-only；本次做什么。可留空（留空时 adopt 只看资产，会提示声明）
 - 项目名: <待填>
 - 一句话: <待填>
 - 交付形态: <待填>

@@ -2,6 +2,7 @@
 // autoloop: dsh-autoloop 的随包 CLI。零依赖，只用 Node 22.5+ 内置模块。
 // 用法：
 //   autoloop init [--dir <path>] [--force]   把骨架复制到目标仓库（默认当前目录）
+//   autoloop adopt [--dir <path>] [--intent <kind>] [--write]  场景分类（只读建议，不是判定）
 //   autoloop status [--dir <path>]           打印最近门禁记录与未填占位
 //   autoloop gate <G0..G11> [--node <id>] [--dir <path>]   转调 gates/gate.sh
 //   autoloop help
@@ -13,11 +14,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { collectFiles, detectScan, renderScan, saveScan, writeDocOutlineSeed } from "../lib/scan.mjs";
+import { collectFiles, detectScan, renderScan, saveScan, writeDocOutlineSeed, writeCodeOutlineSeed } from "../lib/scan.mjs";
 import { writeDrafts } from "../lib/layout.mjs";
 import { loadConfig } from "../lib/config.mjs";
 import { buildReadList, readListSummary, writeReadList, writeCodeMapDraft } from "../lib/readlist.mjs";
 import { runAgentRead, writeAgentArtifacts, writeAgentFailure } from "../lib/agent.mjs";
+import { adoptFor, renderAdopt, writeAdopt } from "../lib/adopt.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TEMPLATES = path.resolve(HERE, "..", "templates");
@@ -25,7 +27,7 @@ const BUNDLED_GATES = ["gate.sh", "judge.mjs"];
 const PLACEHOLDER = "<待填";
 
 function parseArgv(argv) {
-  const out = { _: [], dir: process.cwd(), force: false, node: null, json: false, write: false, draft: false, configPath: null, src: [], modulesGlobs: [], docsDirs: [], depth: 0, agent: false, brief: false, native: false, agentCommand: null, agentTimeout: 0 };
+  const out = { _: [], dir: process.cwd(), force: false, node: null, json: false, write: false, draft: false, configPath: null, src: [], modulesGlobs: [], docsDirs: [], depth: 0, agent: false, brief: false, native: false, agentCommand: null, agentTimeout: 0, intent: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--dir") { out.dir = path.resolve(argv[++i] ?? "."); }
@@ -42,6 +44,7 @@ function parseArgv(argv) {
     else if (a === "--agent") { out.agent = true; }
     else if (a === "--brief") { out.brief = true; }
     else if (a === "--native") { out.native = true; }
+    else if (a === "--intent") { out.intent = argv[++i] ?? null; }
     else if (a === "--agent-command") { out.agentCommand = argv[++i] ?? null; }
     else if (a === "--agent-timeout") { const v = Number(argv[++i]); if (Number.isInteger(v) && v >= 30000) out.agentTimeout = v; }
     else if (a === "-h" || a === "--help") { out.help = true; }
@@ -68,6 +71,9 @@ function usage() {
     "  autoloop init   [<dir>] [--force]          先体检再复制骨架（不覆盖已有文件；默认当前目录）",
     "  autoloop status [--dir <path>]             看最近门禁记录与剩余占位",
     "  autoloop gate <G0..G11> [--node <id>]      转调 gates/gate.sh",
+    "  autoloop adopt  [<dir>] [--intent <kind>] [--json] [--write]",
+    "                            场景分类：按资产+意图给场景/建议 provenance/缺件/下一步（只读，--write 存 .autoloop/adopt.json）",
+    "                            意图：greenfield | extend | bugfix | test-only",
     "  autoloop next   [--dir <path>]             下一个该变绿的门（读 gate.json 算出来）",
     "  autoloop doctor [--dir <path>]             环境与仓库体检（缺什么会红）",
     "  autoloop report [--dir <path>]             生成 07-acceptance/ACCEPTANCE.md（要求 G6 全绿）",
@@ -145,15 +151,22 @@ function cmdScan(opts) {
   const rep = detectScan(opts.dir, so);
   if (opts.json) {
     console.log(JSON.stringify(rep, null, 2));
-    if (opts.write) console.error("[autoloop] 已写入 " + saveScan(opts.dir, rep));
+    if (opts.write) {
+    console.error("[autoloop] 已写入 " + saveScan(opts.dir, rep));
+    const cseed = writeCodeOutlineSeed(opts.dir, rep.layout);
+    if (cseed) console.error("[autoloop] 代码大纲种子：" + cseed + "（核对后改名 01-spec/code-outline.txt）");
+  }
     const cr = runCodeReading(opts, so, rep, "scan");
     for (const l of cr.lines) console.error(l);
     if (opts.draft) { const d = writeDrafts(opts.dir, rep.layout, rep.docs.headings); console.error("[autoloop] 草稿：" + (d ? d.reqFile + " / " + d.planFile : "未生成（无模块或骨架未初始化）")); }
     process.exit(cr.rc);
   }
   for (const line of renderScan(rep)) console.log(line);
-  if (opts.write) console.log("\n[autoloop] 已写入 " + saveScan(opts.dir, rep));
-  else console.log("\n（只读：加 --write 保存到 .autoloop/scan.json 与 read-list.json，加 --draft 生成计划草稿）");
+  if (opts.write) {
+    console.log("\n[autoloop] 已写入 " + saveScan(opts.dir, rep));
+    const cseed = writeCodeOutlineSeed(opts.dir, rep.layout);
+    if (cseed) console.log("[autoloop] 代码大纲种子：" + cseed + "（一行一个模块，核对后改名 01-spec/code-outline.txt）");
+  } else console.log("\n（只读：加 --write 保存到 .autoloop/scan.json 与 read-list.json，加 --draft 生成计划草稿）");
   const cr = runCodeReading(opts, so, rep, "scan");
   console.log("\n" + cr.lines.join("\n"));
   if (opts.draft) {
@@ -206,6 +219,7 @@ function cmdInit(opts) {
   }
   try { saveScan(dest, report); } catch (e) { console.error("[autoloop] 写 scan.json 失败：" + e.message); }
   const seed = writeDocOutlineSeed(dest, report.docs.headings);
+  const cseed = writeCodeOutlineSeed(dest, report.layout);
   const drafts = writeDrafts(dest, report.layout, report.docs.headings);
   console.log("[autoloop] 骨架就绪：" + dest);
   if (report.config && report.config.file) console.log("  配置 " + report.config.file.replace(/\\/g, "/"));
@@ -218,6 +232,7 @@ function cmdInit(opts) {
   console.log("  3. 生成 01-spec/doc-outline.txt 与 doc-map.md");
   console.log("  4. bash gates/gate.sh G0");
   if (seed) console.log("  提示：文档标题已抽到 " + seed.slice(dest.length + 1) + "，核对后覆盖 01-spec/doc-outline.txt（G1 的覆盖率分母）");
+  if (cseed) console.log("  提示：代码模块已抽到 " + cseed.slice(dest.length + 1) + "，核对后改名 01-spec/code-outline.txt（provenance=code|mixed 的分母）");
   if (drafts) console.log("  提示：已按 " + drafts.modules + " 个模块生成 " + drafts.reqFile.slice(dest.length + 1) + " 与 " + drafts.planFile.slice(dest.length + 1) + "（草稿含 <待填>，填完再并入正式 spec）");
   const cr = runCodeReading(opts, so, report, "init");
   for (const l of cr.lines) console.log(l);
@@ -558,11 +573,22 @@ function cmdReport(opts) {
   process.exit(0);
 }
 
+function cmdAdopt(opts) {
+  const so = scanOptions(opts);
+  const rep = detectScan(opts.dir, so);
+  const res = adoptFor(opts.dir, rep, { intent: opts.intent });
+  if (opts.json) console.log(JSON.stringify(res, null, 2));
+  else console.log(renderAdopt(res).join("\n"));
+  if (opts.write) console.log("\n[autoloop] 已写入 " + writeAdopt(opts.dir, res));
+  process.exit(res.scenario === "S0" ? 2 : 0);
+}
+
 const opts = parseArgv(process.argv.slice(2));
 const cmd = opts._[0];
 if (opts.help || !cmd || cmd === "help") { usage(); process.exit(0); }
 if (cmd === "scan") { if (opts._[1]) opts.dir = path.resolve(opts._[1]); cmdScan(opts); }
 if (cmd === "init") { if (opts._[1]) opts.dir = path.resolve(opts._[1]); process.exit(cmdInit(opts) || 0); }
+if (cmd === "adopt") { if (opts._[1]) opts.dir = path.resolve(opts._[1]); cmdAdopt(opts); }
 if (cmd === "status") { cmdStatus(opts); process.exit(0); }
 if (cmd === "gate") { cmdGate(opts); }
 if (cmd === "next") { cmdNext(opts); }

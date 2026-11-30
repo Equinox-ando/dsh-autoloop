@@ -188,5 +188,40 @@ printf 'id,severity,req_id,repro,fail_commit,fail_evidence,fixed_commit,regressi
 expect "minor 不要求失败现场 -> 绿" 0 jd
 rm -rf "$CT"
 
+# ---------- adopt：场景分类与代码大纲种子 ----------
+AD="$(mktemp -d)"
+mkdir -p "$AD/src/app"
+printf 'export const x = 1;\n' > "$AD/src/app/index.js"
+out="$(node "$BIN" adopt --dir "$AD" --json 2>&1)"
+expect_contains "adopt 只有代码 -> S4" '"scenario": "S4"' "$out"
+expect_contains "adopt 只有代码 -> 建议 provenance=code" '"suggestedProvenance": "code"' "$out"
+expect_contains "adopt --intent bugfix -> S6" '"scenario": "S6"' "$(node "$BIN" adopt --dir "$AD" --intent bugfix --json 2>&1)"
+EM="$(mktemp -d)"
+expect "adopt 空目录 -> rc=2（S0）" 2 node "$BIN" adopt --dir "$EM"
+rmdir "$EM"
+expect "adopt --write 落盘" 0 node "$BIN" adopt --dir "$AD" --write
+if [ -f "$AD/.autoloop/adopt.json" ]; then pass=$((pass + 1)); printf 'OK   adopt.json 已生成\n'; else fail=$((fail + 1)); printf 'BAD  adopt.json 没生成\n'; fi
+expect "init 在代码仓库生成 code-outline 种子" 0 node "$BIN" init --dir "$AD"
+if grep -qx 'src/app' "$AD/01-spec/code-outline.seed.txt" 2>/dev/null; then pass=$((pass + 1)); printf 'OK   种子内容是一行一个模块\n'; else fail=$((fail + 1)); printf 'BAD  种子内容不对\n'; fi
+cat > "$AD/01-spec/brief.md" <<'EOS'
+# 项目交底
+
+- target: local
+- provenance: code
+- 项目名: seed 演示
+- 一句话: 种子测试
+- 交付形态: 库
+- 验收准绳: 无
+EOS
+printf '1. 具体字段按通用规则。\n' > "$AD/01-spec/decisions.md"
+printf '%s\n' '- 依赖来源: 无' '- 网络出口: 无' '- 凭据来源: 无' '- 可写目录: 项目目录' '- 禁止动作: 无' > "$AD/01-spec/env-allowlist.md"
+out="$(bash -c "cd '$AD' && bash gates/gate.sh G0" 2>&1)"
+expect "种子未改名 -> G0 红" 1 bash -c "cd '$AD' && bash gates/gate.sh G0"
+expect_contains "G0 提示核对改名" 'code-outline.seed.txt 还没核对改名' "$out"
+mv "$AD/01-spec/code-outline.seed.txt" "$AD/01-spec/code-outline.txt"
+expect "种子改名后 G0 绿" 0 bash -c "cd '$AD' && bash gates/gate.sh G0"
+rm -rf "$AD"
+
+
 printf '\n通过 %s / 失败 %s\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

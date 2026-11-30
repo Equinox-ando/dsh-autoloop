@@ -67,19 +67,29 @@ case "$GATE" in
       [ -s "$ROOT/01-spec/doc-outline.txt" ] || fail "doc-outline.txt 为空：先生成源文档大纲"
     fi
     if [ "$prov" != "doc" ]; then
+      if [ ! -f "$ROOT/01-spec/code-outline.txt" ] && [ -f "$ROOT/01-spec/code-outline.seed.txt" ]; then
+        fail "code-outline.seed.txt 还没核对改名：看一眼 01-spec/code-outline.seed.txt，删掉不该出现的模块，再 mv 成 01-spec/code-outline.txt"
+      fi
       need 01-spec/code-outline.txt
-      [ -s "$ROOT/01-spec/code-outline.txt" ] || fail "code-outline.txt 为空：provenance=$prov 时它是覆盖率分母（scan 的 code-outline.seed.txt 核对后改名）"
+      [ -s "$ROOT/01-spec/code-outline.txt" ] || fail "code-outline.txt 为空：provenance=$prov 时它是覆盖率分母（一行一个模块，不留注释行/空行）"
     fi
     case "$(tgt)" in
       local|service|production) ;;
       *) fail "brief.md 缺 target 或取值非法（local|service|production）：'$(tgt)'" ;;
     esac
-    ok "交底三件齐 + provenance=$prov 的分母存在 + target 合法" ;;
+    adv=""
+    if [ -f "$ROOT/.autoloop/adopt.json" ]; then
+      sug="$(sed -n 's/.*"suggestedProvenance": *"\([a-z]*\)".*/\1/p' "$ROOT/.autoloop/adopt.json" | head -n 1)"
+      if [ -n "$sug" ] && [ "$sug" != "$prov" ]; then
+        adv=" / adopt 建议 provenance=$sug（非阻断：与 brief 不同，确认是有意选择即可）"
+      fi
+    fi
+    ok "交底三件齐 + provenance=$prov 的分母存在 + target 合法$adv" ;;
   G1)
     command -v node >/dev/null 2>&1 || skip no-node "G1 需要 node 做结构校验"
     run spec
     grep -q 'frozen: true' "$ROOT/01-spec/requirement.md" || fail "requirement.md 未冻结（缺 frozen: true）"
-    ok "需求冻结：四要素齐 / P0 未决 0 / 文档覆盖 100%" ;;
+    ok "需求冻结：四要素齐 / P0 未决 0 / 覆盖率 100%（分母按 provenance 取，见上一条 judge 输出）" ;;
   G2) proj G2 ;;
   G3)
     command -v node >/dev/null 2>&1 || skip no-node "G3 需要 node 解析 plan.yaml"
