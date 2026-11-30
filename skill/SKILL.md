@@ -239,3 +239,45 @@ ROOT 由 `gates/gate.sh` 自己的位置推出（`dirname $0/..`），`08-delive
 2. `03-plan/plan.yaml` 的 write_paths 只做归属与冲突判定、不检查文件是否存在；代码放子目录的 04-src/ 最省事，
    若坚持留在仓库根，就写 `../04-src/xxx`（能过，但别和真实路径混着写）。
 3. 证据 commit 校验靠 `git -C <ROOT>` 向上找到父仓，所以子目录必须在 git 仓内；仓库仍是同一个，不要在里面再 git init。
+
+## 11. 存量项目接入（真值来源 / junit / 变更请求 / 缺陷先红后绿）
+
+这四件是给「已经有代码或已经上线」的项目补的入口，绿地项目用默认值即可。
+
+### 11.1 真值来源 provenance（01-spec/brief.md）
+
+    - provenance: doc      # doc（默认）| code | mixed
+
+- doc：文档当覆盖率分母。00-docs/ 里必须有一份真文档（模板 README.md 不算），并生成 doc-outline.txt。
+- code：代码当分母。生成 01-spec/code-outline.txt（一行一个模块，通常是 scan 的 code-outline.seed.txt 核对后改名），
+  必须有 01-spec/code-read.md 覆盖每个模块，且每条 REQ 带「- 依据: code:<path>#Lx-Ly」。
+- mixed：两边都要，doc-map.md 要把两套分母都映射到 REQ。
+- 反模式：只有代码却写 provenance: doc 再手搓一份大纲 —— G1 会查「doc-map 含大纲中不存在的章节（疑似手写虚构）」。
+
+### 11.2 junit 导入（别再手抄结果）
+
+    node gates/judge.mjs result --from junit <报告.xml> --map <映射.json> [--out <结果.json>]
+
+映射文件字段：req_id / acceptance / builder / verifier / case_author / commit / kind / invoke / evidence；
+tests 里用 "<classname>#<name>" 或裸 name 对到 test_id（一次覆盖多条 REQ 时逐条写 req_id/acceptance）。
+
+- junit 只提供 pass/fail 与时间；缺映射的用例直接红（不许整批放行）。
+- skipped 不是 pass：要么补跑，要么映射里写 waived: true 并给 ADR。
+- 导入后照旧 node gates/judge.mjs trace --build，再跑 G6。
+
+### 11.3 变更请求（需求改动的唯一入口）
+
+冻结后改需求：req_rev += 1 → 写 01-spec/changes/CR-<n>.md（模板见 changes/CR-000.example.md）→
+受影响条目加「- rev: <新 req_rev>」→ 旧证据在 CR 的「作废证据」里点名 → 重跑用例（新结果的 req_rev 必须是新值）。
+
+node gates/judge.mjs changes 会查：必填字段齐、批准人 != 发起人、提升到 req_rev 与当前一致、
+2..N 每个版本都被某份 CR 覆盖、受影响 REQ 的 - rev: 与 CR 相同、作废证据文件真实存在、重开节点在 plan.yaml 里。
+trace 会拦下 req_rev 过期的结果行（旧证据不许继续冒充有效）。G6 已内置这两步。
+
+### 11.4 缺陷先红后绿（05-test/defects.csv 10 列）
+
+    id,severity,req_id,repro,fail_commit,fail_evidence,fixed_commit,regression_test,closed_by,closed_at
+
+blocker/major 必须有：失败现场 commit、失败证据文件（真实存在）、修复 commit、能跑的回归用例（结果必须 pass）。
+git 仓库里还会校验 fail_commit 是 fixed_commit 的严格祖先 —— 拿修复后的提交冒充红会被拦。
+minor 只要求复现步骤与关闭人。

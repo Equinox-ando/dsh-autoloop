@@ -48,23 +48,33 @@ proj() { # 项目侧脚本自己决定 rc，但记录必须由我们写，否则
   exit "$rc"
 }
 tgt() { sed -n 's/^- *target: *\([a-z]*\).*/\1/p' "$ROOT/01-spec/brief.md" 2>/dev/null | head -n 1; }
+provof() { sed -n 's/^- *provenance: *\([A-Za-z]*\).*/\1/p' "$ROOT/01-spec/brief.md" 2>/dev/null | head -n 1; }
 na() { printf '{"gate":"%s","pass":null,"na":true,"detail":"%s"}\n' "$GATE" "$1"; rec 3 "$1" ""; exit 3; }
 shippable() { case "$1" in service|production) return 0 ;; *) return 1 ;; esac; }
 
 case "$GATE" in
   G0)
     need 01-spec/brief.md; need 01-spec/decisions.md; need 01-spec/env-allowlist.md
-    ls "$ROOT"/00-docs/* >/dev/null 2>&1 || fail "00-docs 为空：没有源文档就没有覆盖率基数"
-    need 01-spec/doc-outline.txt
-    [ -s "$ROOT/01-spec/doc-outline.txt" ] || fail "doc-outline.txt 为空：先生成源文档大纲"
+    prov="$(provof)"; [ -n "$prov" ] || prov=doc
+    case "$prov" in doc|code|mixed) ;; *) fail "brief.md 的 provenance 非法（doc|code|mixed）：'$prov'" ;; esac
     for f in 01-spec/brief.md 01-spec/decisions.md 01-spec/env-allowlist.md; do
       grep -q '<待填>' "$ROOT/$f" && fail "$f 仍有 <待填>"
     done
+    if [ "$prov" != "code" ]; then
+      real="$(find "$ROOT/00-docs" -maxdepth 1 -type f ! -name README.md 2>/dev/null | head -n 1)"
+      [ -n "$real" ] || fail "00-docs 只有模板 README.md：没有源文档就没有覆盖率基数（放一份真文档，或把 provenance 改成 code 走代码侧分母）"
+      need 01-spec/doc-outline.txt
+      [ -s "$ROOT/01-spec/doc-outline.txt" ] || fail "doc-outline.txt 为空：先生成源文档大纲"
+    fi
+    if [ "$prov" != "doc" ]; then
+      need 01-spec/code-outline.txt
+      [ -s "$ROOT/01-spec/code-outline.txt" ] || fail "code-outline.txt 为空：provenance=$prov 时它是覆盖率分母（scan 的 code-outline.seed.txt 核对后改名）"
+    fi
     case "$(tgt)" in
       local|service|production) ;;
       *) fail "brief.md 缺 target 或取值非法（local|service|production）：'$(tgt)'" ;;
     esac
-    ok "交底三件齐 + 源文档与大纲存在 + target 合法" ;;
+    ok "交底三件齐 + provenance=$prov 的分母存在 + target 合法" ;;
   G1)
     command -v node >/dev/null 2>&1 || skip no-node "G1 需要 node 做结构校验"
     run spec
@@ -83,6 +93,7 @@ case "$GATE" in
   G5) proj G5 ;;
   G6)
     command -v node >/dev/null 2>&1 || skip no-node "G6 需要 node"
+    run changes
     run trace --check
     run defects
     if git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
@@ -93,7 +104,7 @@ case "$GATE" in
       done < <(awk -F, 'NR>1 && $12!="" {print $12}' "$ROOT/05-test/traceability.csv")
       [ -n "$head" ] || fail "无法读取 HEAD"
     fi
-    ok "需求核查：全绿 / 证据齐 / 验收全覆盖 / 无手改" ;;
+    ok "需求核查：全绿 / 证据齐 / 验收全覆盖 / 无手改 / 变更留痕" ;;
   G7)
     command -v node >/dev/null 2>&1 || skip no-node "G7 需要 node"
     run baseline --check

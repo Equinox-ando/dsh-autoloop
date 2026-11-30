@@ -251,6 +251,7 @@ function cmdStatus(opts) {
     const dir = path.join(dest, sub);
     if (!fs.existsSync(dir)) continue;
     for (const rel of walk(dir, sub, [])) {
+      if (/\.example\.md$/.test(rel) || rel.endsWith("/README.md")) continue; // 示例与说明不算待填
       const text = fs.readFileSync(path.join(dest, rel), "utf8");
       const hits = text.split("\n").filter((l) => l.includes(PLACEHOLDER)).length;
       if (hits) placeholders.push(rel + " (" + hits + ")");

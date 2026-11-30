@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // dsh-autoloop 结构判定器。只读仓库；成功 exit 0，失败打印原因 exit 1。
-// 用法: node gates/judge.mjs <spec|plan|trace --build|trace --check|node <id>|baseline --check|perf>
+// 用法: node gates/judge.mjs <spec|plan|trace --build|trace --check|node <id>|baseline --check|perf|result --from junit <报告> --map <映射>>
 import { readFileSync, existsSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, isAbsolute } from "node:path";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -15,6 +16,21 @@ const split = (s) => String(s).split(/\r?\n/);
 const listOf = (v) => String(v).trim().replace(/^\[/, "").replace(/\]$/, "")
   .split(",").map((x) => x.trim()).filter(Boolean);
 
+// ---------- 真值来源（provenance）：doc | code | mixed ----------
+function provenance() {
+  if (!has("01-spec/brief.md")) return "doc";
+  const m = text("01-spec/brief.md").match(/^- *provenance: *([A-Za-z]+)/m);
+  const v = m ? m[1] : "doc";
+  if (!["doc", "code", "mixed"].includes(v)) boom("brief.md 的 provenance 非法（doc|code|mixed）：" + v);
+  return v;
+}
+function outlineOf(rel, prov) {
+  if (!has(rel)) boom("缺 " + rel + "（provenance=" + prov + " 的覆盖率分母）");
+  const lines = split(text(rel)).map((s) => s.trim()).filter(Boolean);
+  if (!lines.length) boom(rel + " 为空：没有分母就没有覆盖率（provenance=" + prov + "）");
+  return lines;
+}
+
 // ---------- requirement.md ----------
 function parseSpec() {
   if (!has("01-spec/requirement.md")) boom("缺 01-spec/requirement.md");
@@ -22,7 +38,7 @@ function parseSpec() {
   let cur = null, accMode = false;
   for (const line of split(text("01-spec/requirement.md"))) {
     const h = line.match(/^###\s+(REQ-[A-Za-z0-9_-]+)/);
-    if (h) { cur = { id: h[1], src: false, prio: null, stmt: false, acc: [], evidence: false, lines: [] }; reqs.push(cur); accMode = false; continue; }
+    if (h) { cur = { id: h[1], src: false, prio: null, stmt: false, acc: [], evidence: false, rev: null, lines: [] }; reqs.push(cur); accMode = false; continue; }
     if (/^###\s+/.test(line)) { cur = null; accMode = false; continue; }
     if (!cur) continue;
     cur.lines.push(line);
@@ -30,6 +46,7 @@ function parseSpec() {
     if (/^\s*-\s*优先级[:：]/.test(line)) { const m = line.match(/P\d/); cur.prio = m ? m[0] : "?"; }
     if (/^\s*-\s*陈述[:：]/.test(line)) cur.stmt = true;
     if (/^\s*-\s*证据[:：]/.test(line)) cur.evidence = true;
+    if (/^\s*-\s*rev[:：]/.test(line)) { const m = line.match(/\d+/); cur.rev = m ? Number(m[0]) : null; }
     if (/^\s*-\s*可判定验收[:：]/.test(line)) { accMode = true; continue; }
     const a = line.match(/^\s{2}-\s*(A\d+)/);
     if (a && accMode) { cur.acc.push(a[1]); continue; }
@@ -163,11 +180,12 @@ function cmdSpec() {
       if (/P0/.test(line) && /未决/.test(line)) boom("存在 P0 未决问题，需求不许冻结: " + line.trim());
     }
   }
-  // 文档覆盖率：源文档大纲的每一行都必须出现在 doc-map.md
-  if (!has("01-spec/doc-outline.txt")) boom("缺 01-spec/doc-outline.txt（覆盖率的分母）");
-  if (!has("01-spec/doc-map.md")) boom("缺 01-spec/doc-map.md（章节→REQ 映射）");
-  const outline = split(text("01-spec/doc-outline.txt")).map((s) => s.trim()).filter(Boolean);
-  if (!outline.length) boom("doc-outline.txt 为空：没有分母就没有覆盖率");
+  // 覆盖率分母由 provenance 决定：文档大纲 / 代码大纲 / 两者
+  const prov = provenance();
+  const docOutline = prov === "code" ? [] : outlineOf("01-spec/doc-outline.txt", prov);
+  const codeOutline = prov === "doc" ? [] : outlineOf("01-spec/code-outline.txt", prov);
+  if (!has("01-spec/doc-map.md")) boom("缺 01-spec/doc-map.md（章节/模块 → REQ 映射）");
+  const outline = docOutline.concat(codeOutline);
   const mapped = new Set();
   for (const line of split(text("01-spec/doc-map.md"))) {
     if (!line.startsWith("|")) continue;
@@ -178,10 +196,23 @@ function cmdSpec() {
     mapped.add(cells[1]);
   }
   const missing = outline.filter((o) => !mapped.has(o));
-  if (missing.length) boom("doc-map 漏映射 " + missing.length + " 个章节，例如: " + missing.slice(0, 3).join(" / "));
+  if (missing.length) boom("doc-map 漏映射 " + missing.length + " 项，例如: " + missing.slice(0, 3).join(" / "));
   const extra = [...mapped].filter((m) => m && !outline.includes(m));
-  if (extra.length) boom("doc-map 含大纲中不存在的章节（疑似手写虚构）: " + extra.slice(0, 3).join(" / "));
-  console.log("REQ " + reqs.length + " 条，四要素齐；P0 未决 0；文档章节覆盖 " + outline.length + "/" + outline.length);
+  if (extra.length) boom("doc-map 含大纲中不存在的章节/模块（疑似手写虚构）: " + extra.slice(0, 3).join(" / "));
+  // 代码侧分母：必须逐个模块留下读码结论；provenance=code 时每条 REQ 必须指到实现文件
+  if (prov !== "doc") {
+    if (!has("01-spec/code-read.md")) boom("provenance=" + prov + " 但缺 01-spec/code-read.md：代码侧分母必须有读码结论（模块 → 读过的文件 → 结论）");
+    const body = text("01-spec/code-read.md");
+    const missMods = codeOutline.filter((m) => !body.includes(m));
+    if (missMods.length) boom("01-spec/code-read.md 没覆盖 code-outline 里的 " + missMods.length + " 个模块，例如: " + missMods.slice(0, 3).join(" / ") + "（读码不许挑着读）");
+  }
+  if (prov === "code") {
+    for (const r of reqs) {
+      const ok = (r.lines || []).some((l) => /依据[:：]/.test(l) && /code:\s*[^\s#]+/.test(l));
+      if (!ok) boom(r.id + " 在 provenance=code 下没有 code 依据：代码接入的每条 REQ 必须指到实现文件（依据: code:<path>#Lx-Ly）");
+    }
+  }
+  console.log("REQ " + reqs.length + " 条，四要素齐；P0 未决 0；" + (prov === "doc" ? "文档" : prov === "code" ? "代码" : "文档+代码") + "覆盖 " + outline.length + "/" + outline.length);
 }
 
 function cmdPlan() {
@@ -251,12 +282,16 @@ function cmdTrace(mode) {
   if (committed !== norm(csv)) boom("traceability.csv 与 results/ 不一致：疑似手改，重跑 trace --build");
   const reqs = parseSpec();
   const byReq = new Map(reqs.map((r) => [r.id, new Set(r.acc)]));
+  const curRev = specRev();
+  const wantRev = new Map(reqs.map((r) => [r.id, Number(r.rev) || curRev]));
   const seenKey = new Set();
   const defIds = has("05-test/defects.csv") ? new Set(loadDefects().map((d) => d.id)) : new Set();
   let flaky = 0;
   for (const r of rows) {
     if (!byReq.has(r.req_id)) boom("结果引用了不存在的 REQ: " + r.req_id);
     if (!byReq.get(r.req_id).has(r.acceptance)) boom(r.test_id + " 的 acceptance 不属于 " + r.req_id + ": " + r.acceptance);
+    const want = String(wantRev.get(r.req_id));
+    if (String(r.req_rev) !== want) boom(r.test_id + " 的 req_rev=" + r.req_rev + " 已过期（" + r.req_id + " 当前 rev=" + want + "）：需求改过，旧证据作废，重跑该用例并重开节点");
     if (!has(r.evidence)) boom(r.test_id + " 的证据文件不存在: " + r.evidence);
     if (r.result === "flaky") flaky++;
     else if (r.result === "fail") boom(r.test_id + " 未通过（result=fail），先修再谈需求核查");
@@ -331,16 +366,17 @@ function cmdPerf() {
 }
 
 // ---------- 05-test/defects.csv（缺陷实体） ----------
-const DEFECT_COLS = ["id","severity","req_id","repro","fixed_commit","regression_test","closed_by","closed_at"];
+const DEFECT_COLS = ["id","severity","req_id","repro","fail_commit","fail_evidence","fixed_commit","regression_test","closed_by","closed_at"];
+const gitOk = (args) => { try { execFileSync("git", ["-C", ROOT, ...args], { stdio: "ignore" }); return true; } catch { return false; } };
 function loadDefects() {
   const rel = "05-test/defects.csv";
   if (!has(rel)) boom("缺 " + rel + "（缺陷必须有机读实体：只在 md 里写等于没记）");
-  const lines = split(text(rel)).filter((l) => l.trim());
+  const lines = split(text(rel)).filter((l) => l.trim() && !l.trim().startsWith("#"));
   if (!lines.length) boom(rel + " 为空，至少要表头");
   if (lines[0].trim() !== DEFECT_COLS.join(",")) boom(rel + " 表头必须是 " + DEFECT_COLS.join(","));
   return lines.slice(1).map((line) => {
     const c = line.split(",");
-    if (c.length !== DEFECT_COLS.length) boom("defects.csv 行字段数应为 8 实际 " + c.length + ": " + line);
+    if (c.length !== DEFECT_COLS.length) boom("defects.csv 行字段数应为 " + DEFECT_COLS.length + " 实际 " + c.length + ": " + line);
     return Object.fromEntries(DEFECT_COLS.map((h, i) => [h, c[i].trim()]));
   });
 }
@@ -348,6 +384,7 @@ function cmdDefects() {
   const rows = loadDefects();
   const ids = new Set(), specIds = new Set(parseSpec().map((r) => r.id));
   const results = has("05-test/results") ? loadResults() : [];
+  const isGit = gitOk(["rev-parse", "--git-dir"]);
   for (const d of rows) {
     if (!d.id) boom("缺陷行缺 id");
     if (ids.has(d.id)) boom("缺陷 id 重复: " + d.id);
@@ -358,14 +395,23 @@ function cmdDefects() {
     if (!d.closed_by) boom(d.id + " 缺关闭人（自关自放行）");
     if (!/^\d{4}-\d{2}-\d{2}$/.test(d.closed_at)) boom(d.id + " 关闭时间格式应为 YYYY-MM-DD: " + d.closed_at);
     if (d.severity === "blocker" || d.severity === "major") {
+      if (!/^[0-9a-f]{7,40}$/.test(d.fail_commit || "")) boom(d.id + " 缺失败现场 commit（fail_commit）：先红后绿，红也是要留痕的证据");
+      if (!d.fail_evidence) boom(d.id + " 缺失败证据（fail_evidence）");
+      if (!has(d.fail_evidence)) boom(d.id + " 的失败证据文件不存在: " + d.fail_evidence);
       if (!/^[0-9a-f]{7,40}$/.test(d.fixed_commit)) boom(d.id + " 是 " + d.severity + "，必须有修复 commit（hex 7-40）");
+      if (d.fail_commit === d.fixed_commit) boom(d.id + " 的 fail_commit 与 fixed_commit 相同：同一个提交不可能既是失败现场又是修复");
+      if (isGit) {
+        if (!gitOk(["cat-file", "-e", d.fail_commit + "^{commit}"])) boom(d.id + " 的 fail_commit 在仓库里不存在: " + d.fail_commit);
+        if (!gitOk(["cat-file", "-e", d.fixed_commit + "^{commit}"])) boom(d.id + " 的 fixed_commit 在仓库里不存在: " + d.fixed_commit);
+        if (!gitOk(["merge-base", "--is-ancestor", d.fail_commit, d.fixed_commit])) boom(d.id + " 的 fail_commit 不是 fixed_commit 的祖先：先红后绿，失败现场必须在修复之前（拿修复后的提交冒充红不算）");
+      }
       if (!d.regression_test) boom(d.id + " 必须有回归用例：删用例不算修");
       const hit = results.find((r) => r.test_id === d.regression_test);
       if (!hit) boom(d.id + " 的回归用例不存在: " + d.regression_test);
       if (hit.result !== "pass") boom(d.id + " 的回归用例未通过: " + d.regression_test + "=" + hit.result);
     }
   }
-  console.log("缺陷 " + rows.length + " 条：blocker/major 均有修复 commit 且回归用例 pass");
+  console.log("缺陷 " + rows.length + " 条：blocker/major 有失败现场（fail_commit 在 fixed_commit 之前 + 失败证据存在）且回归用例 pass" + (isGit ? "" : "（非 git 仓库，祖先关系未校验）"));
 }
 
 // ---------- 08-delivery（发布就绪） ----------
@@ -427,6 +473,154 @@ function cmdRetire() {
   console.log("退役合规：归档位置/删除脚本/dry-run 证据/外部依赖四项齐");
 }
 
+// ---------- junit 导入：--from junit <报告> --map <映射> ----------
+function xmlAttr(s, k) { const m = s.match(new RegExp("\\b" + k + '="([^"]*)"')); return m ? m[1] : undefined; }
+function parseJunit(file) {
+  if (!existsSync(file)) boom("junit 报告不存在: " + file);
+  const xml = readFileSync(file, "utf8");
+  const cases = [];
+  const re = /<testcase\b([^>]*?)(\/?)>/g;
+  let m;
+  while ((m = re.exec(xml)) !== null) {
+    const name = xmlAttr(m[1], "name");
+    if (!name) boom("junit testcase 缺 name 属性: " + file);
+    const cls = xmlAttr(m[1], "classname") || "";
+    let status = "pass", detail = "";
+    if (m[2] !== "/") {
+      const end = xml.indexOf("</testcase>", re.lastIndex);
+      const body = end < 0 ? "" : xml.slice(re.lastIndex, end);
+      if (/<failure\b/.test(body) || /<error\b/.test(body)) {
+        status = "fail";
+        const fm = body.match(/<(?:failure|error)\b[^>]*message="([^"]*)"/);
+        detail = fm ? fm[1] : "";
+      } else if (/<skipped\b/.test(body)) status = "skip";
+      if (end >= 0) re.lastIndex = end + "</testcase>".length;
+    }
+    cases.push({ id: (cls ? cls + "#" : "") + name, name, cls, status, detail });
+  }
+  if (!cases.length) boom("junit 报告里没有 <testcase>: " + file + "（套件被跳过/报告为空都算一次没跑）");
+  const tm = xml.match(/<testsuite\b[^>]*\btimestamp="([^"]*)"/);
+  return { cases, runAt: tm ? tm[1] : new Date().toISOString() };
+}
+function cmdResult(args) {
+  let fmt = null, src = null, mapFile = null, out = null;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--from") { fmt = args[i + 1]; src = args[i + 2]; i += 2; }
+    else if (a === "--map") mapFile = args[++i];
+    else if (a === "--out") out = args[++i];
+    else boom("未知参数: " + a);
+  }
+  if (fmt !== "junit") boom("只支持 --from junit <报告>: 其它运行器请自己产出 15 列 json（字段见 05-test/results/README.md）");
+  if (!src) boom("缺报告路径: judge.mjs result --from junit <file> --map <file>");
+  if (!mapFile) boom("缺 --map <file>: junit 只给用例名，REQ/验收项/角色一律不许猜");
+  const abs = (f) => (isAbsolute(f) ? f : P(f));
+  src = abs(src); mapFile = abs(mapFile);
+  if (out) out = abs(out);
+  if (!existsSync(mapFile)) boom("映射文件不存在: " + mapFile);
+  let map;
+  try { map = JSON.parse(readFileSync(mapFile, "utf8")); } catch (e) { boom("映射文件不是合法 JSON: " + e.message); }
+  for (const k of ["builder", "verifier", "case_author", "commit", "kind", "invoke"]) if (!map[k]) boom("映射文件缺字段: " + k);
+  if (!map.tests || typeof map.tests !== "object") boom("映射文件缺 tests: { \"<junit 用例 id>\": { test_id, evidence, ... } }");
+  const j = parseJunit(src);
+  const rows = [], unmapped = [];
+  for (const c of j.cases) {
+    const t = map.tests[c.id] || map.tests[c.name];
+    if (!t) { unmapped.push(c.id); continue; }
+    if (!t.test_id) boom("映射 " + c.id + " 缺 test_id");
+    const reqId = t.req_id || map.req_id;
+    const acc = t.acceptance || map.acceptance;
+    if (!reqId || !acc) boom("映射 " + c.id + " 缺 req_id/acceptance（一次覆盖多条 REQ 时必须逐条写）");
+    if (c.status === "skip" && !t.waived) boom(c.id + " 在 junit 里被 skipped：skip 不是 pass（要嘛补跑，要嘛映射里写 waived: true 并给 ADR 说明）");
+    const ev = t.evidence || map.evidence;
+    if (!ev) boom("映射 " + c.id + " 缺 evidence：没有证据文件的结果不算结果");
+    rows.push({
+      req_id: reqId, req_rev: t.req_rev || map.req_rev || 1, acceptance: acc, test_id: t.test_id,
+      kind: t.kind || map.kind, invoke: t.invoke || (map.invoke + " :: " + c.id),
+      evidence: Array.isArray(ev) ? ev.join(" ") : String(ev),
+      builder: t.builder || map.builder, verifier: t.verifier || map.verifier,
+      run_at: t.run_at || map.run_at || j.runAt,
+      result: c.status === "fail" ? "fail" : c.status === "skip" ? "waived" : "pass",
+      commit: t.commit || map.commit, run_id: map.run_id || ("run-" + Date.now()),
+      case_author: t.case_author || map.case_author,
+    });
+  }
+  if (unmapped.length) boom("junit 里有 " + unmapped.length + " 个用例没写映射（不许整批放行），例如: " + unmapped.slice(0, 3).join(" / "));
+  const target = out || P("05-test/results/junit-" + src.split(/[\\/]/).pop().replace(/\.xml$/i, "") + ".json");
+  mkdirSync(P("05-test/results"), { recursive: true });
+  writeFileSync(target, JSON.stringify(rows, null, 2) + "\n");
+  const fails = rows.filter((r) => r.result === "fail").length;
+  console.log("已导入 " + rows.length + " 行 → " + target + "（fail " + fails + " 行）");
+  console.log(fails ? "有 fail：先修再谈 G6（fail 不许进 trace）" : "下一步: node gates/judge.mjs trace --build，再跑 G6");
+}
+
+// ---------- 变更请求（01-spec/changes/CR-*.md） ----------
+function specRev() {
+  const m = text("01-spec/requirement.md").match(/^req_rev:\s*(\d+)/m);
+  return m ? Number(m[1]) : 1;
+}
+function parseCR(file) {
+  const o = { file, lines: [] };
+  for (const line of split(text(file))) {
+    o.lines.push(line);
+    const m = line.match(/^\s*-\s*([^:：]+)[:：]\s*(.*)$/);
+    if (!m) continue;
+    const k = m[1].trim(), v = m[2].trim();
+    if (k === "影响 REQ") o.reqs = listOf(v);
+    else if (k === "重开节点") o.nodes = listOf(v);
+    else if (k === "作废证据") o.evidence = listOf(v);
+    else if (k === "提升到 req_rev") o.toRev = Number((v.match(/\d+/) || [0])[0]);
+    else if (k === "是否改需求") o.needChange = /^(yes|是)/i.test(v);
+    else o[k] = v;
+  }
+  return o;
+}
+function cmdChanges() {
+  const dir = "01-spec/changes";
+  const cur = specRev();
+  const files = has(dir)
+    ? readdirSync(P(dir)).filter((f) => /^CR-.*\.md$/.test(f) && !/\.example\.md$/.test(f)).sort()
+    : [];
+  const crs = files.map((f) => parseCR(dir + "/" + f));
+  for (const c of crs) {
+    for (const k of ["标题", "发起人", "批准人", "日期", "理由"]) if (!c[k]) boom(c.file + " 缺字段: " + k);
+    if (c["发起人"] === c["批准人"]) boom(c.file + " 的批准人与发起人相同：自己批自己不算变更批准");
+    if (c.needChange === undefined) boom(c.file + " 缺字段: 是否改需求（yes|no）");
+    if (!c.toRev) boom(c.file + " 缺字段: 提升到 req_rev（写成 - 提升到 req_rev: 2）");
+    if (c.toRev < 2) boom(c.file + " 的提升到 req_rev 必须 >= 2（首次冻结是 1）");
+    if (c.toRev > cur) boom(c.file + " 提升到 req_rev=" + c.toRev + " 超过当前 requirement.md 的 req_rev=" + cur);
+    if (c.needChange && !(c.reqs || []).length) boom(c.file + " 说改了需求却没列影响 REQ");
+    if (!c.needChange && (c.reqs || []).length) boom(c.file + " 说没改需求却列了影响 REQ");
+    for (const f of c.evidence || []) if (!has(f)) boom(c.file + " 列作废证据但文件不存在: " + f);
+    if ((c.nodes || []).length && has("03-plan/plan.yaml")) {
+      const ids = new Set(parsePlan().nodes.map((n) => n.id));
+      for (const n of c.nodes) if (!ids.has(n)) boom(c.file + " 要重开的节点不在 plan.yaml 里: " + n);
+    }
+  }
+  if (!crs.length) {
+    if (cur > 1) boom("requirement.md 的 req_rev=" + cur + " 但 01-spec/changes/ 里没有 CR-*.md：rev 不会自己涨，每次改需求都要留变更请求");
+    console.log("无变更请求（req_rev=1，首发冻结）");
+    return;
+  }
+  const reqs = parseSpec();
+  const byId = new Map(reqs.map((r) => [r.id, r]));
+  const covered = new Set();
+  for (const c of crs) {
+    if (covered.has(c.toRev)) boom("req_rev=" + c.toRev + " 被两个变更请求重复提升（一个版本只能由一次变更产生）");
+    covered.add(c.toRev);
+    for (const id of c.reqs || []) {
+      const r = byId.get(id);
+      if (!r) boom(c.file + " 引用了不存在的 REQ: " + id);
+      if (!r.rev) boom(id + " 被 " + c.file + " 改了，但条目里没有 - rev: " + c.toRev + "（改了要标版本，否则旧证据继续冒充有效）");
+      if (Number(r.rev) !== c.toRev) boom(id + " 的 rev=" + r.rev + " 与 " + c.file + " 的提升到 req_rev=" + c.toRev + " 不一致");
+    }
+  }
+  const missed = [];
+  for (let v = 2; v <= cur; v++) if (!covered.has(v)) missed.push(v);
+  if (missed.length) boom("req_rev=" + cur + " 但这些版本没有变更请求: " + missed.join(", ") + "（偷偷改需求 = 无来源变更）");
+  console.log("变更请求 " + crs.length + " 份：rev 2.." + cur + " 全覆盖；批准人 != 发起人；受影响 REQ 已标 rev");
+}
+
 const [cmd, a1, a2] = process.argv.slice(2);
 try {
   if (cmd === "spec") cmdSpec();
@@ -439,6 +633,8 @@ try {
   else if (cmd === "release") cmdRelease();
   else if (cmd === "ops") cmdOps();
   else if (cmd === "retire") cmdRetire();
+  else if (cmd === "result") cmdResult(process.argv.slice(3));
+  else if (cmd === "changes") cmdChanges();
   else boom("未知子命令: " + cmd);
 } catch (e) {
   console.error(e.message);

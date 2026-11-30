@@ -3,7 +3,9 @@
 frozen: false
 req_rev: 1
 
-<!-- 冻结 = 把 frozen 改 true。冻结后任何改动都要走变更四步：req_rev+1、作废旧证据、重开受影响节点、G6 校验 req_rev 一致。 -->
+<!-- 冻结 = 把 frozen 改 true。冻结后任何改动都要走变更四步：req_rev+1、作废旧证据、重开受影响节点、G6 校验 req_rev 一致。
+     改过的条目要加一行 "- rev: <新 req_rev>"（没改的条目沿用文件顶部的 req_rev）。
+     每次 req_rev 上涨都要有 01-spec/changes/CR-*.md，G6 的 judge changes 会逐版本核对。 -->
 
 ## 条目格式（照抄，别自创字段）
 
@@ -17,6 +19,7 @@ req_rev: 1
   - A1 <待填：行为断言，例：列表筛选上海后导出 CSV，行数等于列表可见行数>
   - A2 <待填>
 - 证据: 06-evidence/REQ-001/
+- rev: 1
 
 ## 为什么验收项要写行为断言
 

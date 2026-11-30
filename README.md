@@ -10,11 +10,11 @@ without a human until the gates are green.
 | --- | --- |
 | lib/index.js | host half: registers the runtime skill on load |
 | skill/SKILL.md | the operating procedure the agent follows |
-| templates/ | 31 project artifacts (spec, plan, perf, defects, runbook, ops, retire...) + 3 reference project gates |
+| templates/ | 34 project artifacts (spec, plan, perf, defects, runbook, ops, retire...) + 3 reference project gates |
 | gates/gate.sh | entry point: one gate per call, four exit codes |
 | gates/judge.mjs | the mechanical judgments (spec/plan/trace/node/baseline/perf/defects/release/ops/retire) |
 | bin/autoloop.mjs | `init` scaffold, `status` records, `gate` runner, `next` what to green, `doctor` health, `report` acceptance |
-| tests/cli.selftest.sh | 17 smoke checks of the CLI (runs in mktemp, never touches your repo) |
+| tests/cli.selftest.sh | 52 smoke checks of the CLI (runs in mktemp, never touches your repo) |
 
 ## Exit codes
 
@@ -175,9 +175,32 @@ code of `gates/gate.sh`, which is the same contract as the CLI.
 
     { "scan": { "codeReading": "native" } }
 
+## Brownfield: truth source, junit, change requests, defects
+
+Adopting an existing codebase needs four things a greenfield run never asks for:
+
+1. **Truth source (`provenance:` in `01-spec/brief.md`)** - `doc` (default), `code`, or `mixed`.
+   `code` makes `01-spec/code-outline.txt` the coverage denominator and requires `01-spec/code-read.md`
+   to cover every module plus `- 依据: code:<path>#Lx-Ly` on every REQ. G0 refuses a `doc` run whose
+   `00-docs/` holds only the template README; G1 refuses a `doc-map.md` that maps outline entries which
+   do not exist (hand-written fiction).
+2. **junit import** - `node gates/judge.mjs result --from junit <report.xml> --map <map.json>` writes the
+   15-column result rows. junit only supplies pass/fail and timing; REQ, acceptance, roles, commit and
+   evidence come from the map, and an unmapped test case fails the import (no batch rubber-stamping).
+   `skipped` is not `pass`: rerun it, or mark `waived: true` with an ADR.
+3. **Change requests (`01-spec/changes/CR-*.md`)** - once frozen, every `req_rev` bump needs one CR to
+   account for it. `judge changes` checks the fields, approver != author, that versions 2..N are each
+   covered exactly once, that affected REQs carry `- rev: <new>` and that the voided evidence files
+   exist. `trace` then rejects result rows whose `req_rev` is stale. G6 runs both.
+4. **Defects shine red first (`05-test/defects.csv`, 10 columns)** - blocker/major need `fail_commit`,
+   an existing `fail_evidence` file, `fixed_commit` and a passing regression test. In a git repo the
+   fail commit must be a strict ancestor of the fix commit, so "I tested it after the fix" cannot pass
+   as a red run.
+
 ## Scope of L1
 
-Implemented judgments: G0 intake, G1 spec, G3 plan, G4 node, G6 traceability+defects,
+Implemented judgments: G0 intake (with provenance), G1 spec (doc/code/mixed denominators), G3 plan,
+G4 node, G6 traceability+defects+change-requests, G7 baseline, G9/G10/G11 conditional. Original list:
 G7 baseline, plus G9/G10/G11 conditional gates. G2 (design freeze), G5 (E2E) and
 G8 (reproducible delivery) now ship **reference implementations** in
 `templates/gates/project/`; they judge structure, not taste:

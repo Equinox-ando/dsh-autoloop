@@ -137,5 +137,56 @@ expect "native 提交漏模块 -> G1 红" 1 jspec
 rm -f "$JT/.autoloop/code-read.json"
 rm -rf "$JT"
 
+# ---------- provenance / junit 导入 / 变更请求 / 缺陷先红后绿 ----------
+CT="$(mktemp -d)"
+expect "provenance fixture init" 0 node "$BIN" init --dir "$CT"
+mkdir -p "$CT/src/orders" "$CT/06-evidence/REQ-001"
+printf 'export function list() { return []; }\n' > "$CT/src/orders/export.js"
+printf '# 项目交底\n\n- target: local\n- provenance: code\n- 项目名: prov\n- 一句话: 代码接入\n- 交付形态: 内部\n- 验收准绳: 行为不变\n\n## 范围\n订单\n\n## 明确不做（非目标）\n无\n\n## 已知约束\n- 运行环境: Node 22\n- 时间/预算: 无\n- 依赖与网络: 无\n' > "$CT/01-spec/brief.md"
+printf '# 裁决口径\n\n1. 代码现状优先。\n' > "$CT/01-spec/decisions.md"
+printf '# 环境白名单\n\n- 运行时: Node 22\n- 依赖: 无\n' > "$CT/01-spec/env-allowlist.md"
+printf 'src/orders\n' > "$CT/01-spec/code-outline.txt"
+printf '# 读码结论\n\n## src/orders\n- 读过: src/orders/export.js\n- 结论: list() 返回空数组\n' > "$CT/01-spec/code-read.md"
+printf '| 章节 | 位置 | 处置 | REQ |\n| --- | --- | --- | --- |\n| src/orders | src/orders/export.js | REQ | REQ-001 |\n' > "$CT/01-spec/doc-map.md"
+printf 'frozen: true\nreq_rev: 1\n### REQ-001 订单列表\n- 来源: 代码 src/orders\n- 优先级: P0\n- 陈述: list() 返回空数组\n- 依据: code:src/orders/export.js#L1-L1\n- 可判定验收:\n  - A1 返回 []\n- 证据: 06-evidence/REQ-001/\n' > "$CT/01-spec/requirement.md"
+cg0() { bash -c "cd '$CT' && bash gates/gate.sh G0" 2>&1; }
+cg1() { bash -c "cd '$CT' && node gates/judge.mjs spec" 2>&1; }
+expect "provenance=code -> G0 绿" 0 cg0
+expect "provenance=code 有依据 -> G1 绿" 0 cg1
+sed -i '/依据: code:/d' "$CT/01-spec/requirement.md"
+expect "provenance=code 无依据 -> G1 红" 1 cg1
+printf -- '- 依据: code:src/orders/export.js#L1-L1\n' >> "$CT/01-spec/requirement.md"
+sed -i 's/^- provenance: code/- provenance: doc/' "$CT/01-spec/brief.md"
+expect "doc 模式只有模板 README -> G0 红" 1 cg0
+sed -i 's/^- provenance: doc/- provenance: code/' "$CT/01-spec/brief.md"
+
+printf '<?xml version="1.0"?>\n<testsuite name="orders" timestamp="2026-11-30T21:00:00+08:00">\n  <testcase classname="tests/export" name="list returns []" time="0.01"/>\n</testsuite>\n' > "$CT/05-test/junit.xml"
+printf '{"req_id":"REQ-001","acceptance":"A1","builder":"b","verifier":"v","case_author":"cw","commit":"0000000","kind":"unit","invoke":"node --test","evidence":"06-evidence/REQ-001/T-001.log","tests":{"tests/export#list returns []":{"test_id":"T-001"}}}\n' > "$CT/05-test/junit-map.json"
+printf 'ok\n' > "$CT/06-evidence/REQ-001/T-001.log"
+jres() { bash -c "cd '$CT' && node gates/judge.mjs result --from junit 05-test/junit.xml --map 05-test/junit-map.json --out 05-test/results/junit.xml.json" 2>&1; }
+expect "junit 导入通过报告 -> rc=0" 0 jres
+printf '<?xml version="1.0"?>\n<testsuite name="orders"><testcase classname="tests/export" name="unknown"/></testsuite>\n' > "$CT/05-test/junit-extra.xml"
+jre2() { bash -c "cd '$CT' && node gates/judge.mjs result --from junit 05-test/junit-extra.xml --map 05-test/junit-map.json" 2>&1; }
+expect "junit 有未映射用例 -> rc=1" 1 jre2
+
+jch() { bash -c "cd '$CT' && node gates/judge.mjs changes" 2>&1; }
+expect "req_rev=1 无变更请求 -> 绿" 0 jch
+sed -i 's/^req_rev: 1/req_rev: 2/' "$CT/01-spec/requirement.md"
+expect "req_rev 涨到 2 却没 CR -> 红" 1 jch
+mkdir -p "$CT/01-spec/changes"
+printf '# CR-001\n\n- 标题: 加排序\n- 发起人: lead\n- 批准人: owner\n- 日期: 2026-11-30\n- 是否改需求: yes\n- 提升到 req_rev: 2\n- 影响 REQ: REQ-001\n- 理由: 用户要求倒序\n' > "$CT/01-spec/changes/CR-001.md"
+expect "有 CR 但条目没标 rev -> 红" 1 jch
+printf -- '- rev: 2\n' >> "$CT/01-spec/requirement.md"
+expect "CR 齐且条目标了 rev -> 绿" 0 jch
+
+jd() { bash -c "cd '$CT' && node gates/judge.mjs defects" 2>&1; }
+printf 'id,severity,req_id,repro,fixed_commit,regression_test,closed_by,closed_at\n' > "$CT/05-test/defects.csv"
+expect "旧 8 列 defects.csv -> 红" 1 jd
+printf 'id,severity,req_id,repro,fail_commit,fail_evidence,fixed_commit,regression_test,closed_by,closed_at\nD-001,blocker,REQ-001,x,,,abc1234,T-001,reviewer-1,2026-11-30\n' > "$CT/05-test/defects.csv"
+expect "blocker 缺失败现场 -> 红" 1 jd
+printf 'id,severity,req_id,repro,fail_commit,fail_evidence,fixed_commit,regression_test,closed_by,closed_at\nD-001,minor,REQ-001,x,,,abc1234,T-001,reviewer-1,2026-11-30\n' > "$CT/05-test/defects.csv"
+expect "minor 不要求失败现场 -> 绿" 0 jd
+rm -rf "$CT"
+
 printf '\n通过 %s / 失败 %s\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

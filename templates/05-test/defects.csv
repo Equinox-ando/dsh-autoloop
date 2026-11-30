@@ -1,1 +1,2 @@
-id,severity,req_id,repro,fixed_commit,regression_test,closed_by,closed_at
+id,severity,req_id,repro,fail_commit,fail_evidence,fixed_commit,regression_test,closed_by,closed_at
+# D-001 示例：做错会看不见（table 以 id 开头，注释行以 # 开头，加载器会跳过）
