@@ -58,6 +58,8 @@ description: 把需求文档一路做到可验收交付：需求条目化 → �
 2. 陈述必须能判真假；"友好""快速"一律转数值或转成 P0 问题问人（只问一次，一次问全）。
 3. 无法从文档判定的写进 open-questions.md，P0 未决不许冻结。
 4. 冻结：frozen: true。此后变更走四步：req_rev+1 → 作废旧证据 → 重开受影响节点 → G6 校验 req_rev 一致。
+5. 读代码：scan 已写 `.autoloop/read-list.json`（任务书，含每模块文件与行数）与 `01-spec/code-map.draft.md`。逐模块读完后写 `01-spec/code-read.md`：模块 → 读过的文件 → 结论 → 不确定项；没读就写没读，不许编。
+6. 每条 REQ 补 `- 依据: code:<path>#Lx-Ly`（或 `doc:<章节>`）。G1 只查事实：code 路径必须存在；有 agent 初稿时 code-read.md 必须覆盖初稿的每个模块。读得对不对由 verifier 判，G1 不判。
 
 ### S2 方案与任务（G2/G3）
 1. 02-design/architecture.md 只到模块、数据流、依赖方向、失败模式；ADR 必须写被否方案。
@@ -167,6 +169,8 @@ monitoring.md 五件事齐、日志字段 ≥4、备份恢复到临时库真跑�
     npx autoloop scan <repo>               # 接入前体检（只读）：git/冲突/技术栈/测试/文档标题
     npx autoloop scan <repo> --json --write # 机器可读 + 存 .autoloop/scan.json
     npx autoloop scan <repo> --draft       # 按模块生成 requirement.draft.md + plan.draft.yaml
+    npx autoloop scan <repo> --agent       # 让外部 runner 先读一遍（要配 scan.agent.command）
+    npx autoloop scan <repo> --brief       # 只出任务书，S1 由代理读（默认）
     npx autoloop next                      # 下一个该变绿的门
     npx autoloop doctor                    # 环境/仓库体检
     npx autoloop report                    # 只有 G6 绿才出 ACCEPTANCE.md
@@ -191,6 +195,24 @@ Go（cmd/internal/pkg 的子目录）、monorepo（packages/* apps/*）、Python
 记录由 gate.sh 自己写进 .autoloop/gate.json（含 run-all.sh 直调的场合），最多留 200 条。
 不要手工改这个文件，也不要转述它：门禁结论只能来自退出码。
 
+### 读代码：brief 与 agent 两模式
+
+默认 `scan.codeReading = "brief"`：scan 只出任务书（`.autoloop/read-list.json` + `01-spec/code-map.draft.md`），S1 由代理逐文件读。想让 scan 先跑一遍，就配外部 runner：
+
+    { "scan": { "codeReading": "agent",
+                "agent": { "command": ["node", "tools/read-agent.mjs"], "timeoutMs": 600000 } } }
+
+runner 协议：stdin 收任务书 JSON，stdout 只回一个 JSON 对象，不要 markdown 围栏：
+`{summary, modules:[{dir,responsibility,behaviors,references,uncertainties}], open_questions}`；
+环境变量 `AUTOLOOP_READ_LIST` 指向任务书文件。命令行覆盖：`--brief` / `--agent` / `--agent-command "<cmd>"`（空值=清空）/ `--agent-timeout <ms>`。
+
+产物是**初稿**（`.autoloop/agent-read.json`、`01-spec/code-read.draft.md`，`reviewed:false`），不是证据：S1 必须逐条核对后写 `01-spec/code-read.md`，G1 才放行。
+runner 超时、非 0 退出、输出不是 JSON、modules 为空、一个模块都对不上 → **退出码 2**，写 `.autoloop/agent-read.last.log`，并删掉上一轮初稿（旧产物不许冒充这次的结果）；
+绝不降级到 brief——「判不了」不能当成「读过了」。
+
+G1/G3 只查事实：`依据` 里的 `code:<path>` 必须存在；agent 初稿存在时 `code-read.md` 必须提到初稿的每个模块；G3 要求 read-list 的每个模块在 `code-read.md` 有记录。
+
+注意：SKILL.md 是应用启动时注册的，改了它要重启 DSH 才生效；CLI 与门禁改动立即生效。
 ## 10. 骨架放在子目录（推荐，已实测）
 
 ROOT 由 `gates/gate.sh` 自己的位置推出（`dirname $0/..`），`08-delivery/run-all.sh` 同理，

@@ -130,6 +130,31 @@ function cmdSpec() {
     const blank = (r.lines || []).find((l) => l.includes("<待填"));
     if (blank) boom(r.id + " 仍含占位 <待填>: " + blank.trim() + "（需求不许留白冻结：缺什么写进 open-questions.md 去问人）");
   }
+  // 依据必须落地：code:<path> 指向的文件要真存在（G1 只查事实，不判理解对错）
+  for (const r of reqs) {
+    for (const line of r.lines || []) {
+      const b = line.match(/依据[:：]\s*(.+)$/);
+      if (!b) continue;
+      for (const m of b[1].matchAll(/code:\s*([^\s#]+)/g)) {
+        const p = m[1].replace(/^["'`]|["'`]$/g, "");
+        if (!has(p)) boom(r.id + " 的依据指向不存在的文件: " + p + "（读码结论必须能在代码里指到）");
+      }
+    }
+  }
+  // scan 阶段 agent 读码产出只是初稿：S1 必须复核成 01-spec/code-read.md
+  if (has(".autoloop/agent-read.json")) {
+    let draft = null;
+    try { draft = JSON.parse(text(".autoloop/agent-read.json")); }
+    catch (e) { boom(".autoloop/agent-read.json 不是合法 JSON: " + e.message); }
+    const mods = (draft && Array.isArray(draft.modules) ? draft.modules : [])
+      .map((m) => String(m.dir || "").replace(/\\/g, "/").replace(/\/+$/, "")).filter(Boolean);
+    if (mods.length) {
+      if (!has("01-spec/code-read.md")) boom("agent 读码初稿存在，但缺 01-spec/code-read.md：初稿未复核不算读过（S1 逐模块核对后写正式结论）");
+      const body = text("01-spec/code-read.md");
+      const miss = mods.filter((d) => !body.includes(d) && !body.includes(d.split("/").pop()));
+      if (miss.length) boom("01-spec/code-read.md 没覆盖 agent 初稿里的 " + miss.length + " 个模块，例如: " + miss.slice(0, 3).join(" / "));
+    }
+  }
   // P0 未决
   if (has("01-spec/open-questions.md")) {
     for (const line of split(text("01-spec/open-questions.md"))) {
@@ -202,6 +227,17 @@ function cmdPlan() {
   for (const n of nodes) for (const r of n.req) covered.add(r);
   const orphan = reqs.map((r) => r.id).filter((r) => !covered.has(r));
   if (orphan.length) boom("有 REQ 没有被任何节点覆盖: " + orphan.join(","));
+  // 读码覆盖面：清单里的模块必须在 01-spec/code-read.md 有记录（不许挑着读）
+  if (has("01-spec/code-read.md") && has(".autoloop/read-list.json")) {
+    let rl = null;
+    try { rl = JSON.parse(text(".autoloop/read-list.json")); }
+    catch (e) { boom(".autoloop/read-list.json 不是合法 JSON: " + e.message); }
+    const dirs = (rl && Array.isArray(rl.modules) ? rl.modules : [])
+      .map((m) => String(m.dir || "").replace(/\\/g, "/").replace(/\/+$/, "")).filter(Boolean);
+    const body = text("01-spec/code-read.md");
+    const miss = dirs.filter((d) => !body.includes(d));
+    if (miss.length) boom("读码清单里的模块在 01-spec/code-read.md 里没有记录（读码不许挑着读）: " + miss.slice(0, 3).join(" / "));
+  }
   console.log("节点 " + nodes.length + " 个；deps 无环；write_paths 两两不交；REQ 全覆盖");
 }
 

@@ -72,5 +72,59 @@ else
   pass=$((pass + 1)); printf 'OK   拒绝时没有产出报告\n'
 fi
 
+
+# ---- 读码两模式（brief / agent）与 G1 事实规则 ----
+mkdir -p "$TMP/src/orders"
+printf 'export function list() { return []; }\n' > "$TMP/src/orders/export.js"
+expect "init 已写读码任务书" 0 test -f "$TMP/.autoloop/read-list.json"
+expect "init 已写代码地图草稿" 0 test -f "$TMP/01-spec/code-map.draft.md"
+expect "scan --write 刷新任务书" 0 node "$BIN" scan --dir "$TMP" --write
+
+STUB="$TMP/stub-agent.mjs"
+cat > "$STUB" <<'JS'
+import { readFileSync } from "node:fs";
+const mode = process.env.STUB_MODE || "ok";
+readFileSync(0, "utf8");
+if (mode === "fail") { console.error("stub: cannot read"); process.exit(3); }
+if (mode === "garbage") { console.log("nope {"); process.exit(0); }
+const rl = JSON.parse(readFileSync(process.env.AUTOLOOP_READ_LIST, "utf8"));
+console.log(JSON.stringify({ summary: "stub",
+  modules: rl.modules.map((m) => ({ dir: m.dir, responsibility: "r", behaviors: ["b"], references: [], uncertainties: [] })),
+  open_questions: [] }));
+JS
+printf '{"scan":{"codeReading":"agent","agent":{"command":["node","stub-agent.mjs"],"timeoutMs":60000}}}\n' > "$TMP/autoloop.config.json"
+expect "agent 模式 runner 成功" 0 node "$BIN" scan --dir "$TMP"
+expect "agent 初稿落盘" 0 test -f "$TMP/.autoloop/agent-read.json"
+out="$(node "$BIN" scan --dir "$TMP" 2>&1)"
+expect_contains "agent 结果标注未复核" "初稿未复核" "$out"
+expect "runner 非 0 退出 -> rc=2" 2 env STUB_MODE=fail node "$BIN" scan --dir "$TMP"
+expect "失败后删掉上一轮初稿" 1 test -f "$TMP/.autoloop/agent-read.json"
+expect "runner 输出不是 JSON -> rc=2" 2 env STUB_MODE=garbage node "$BIN" scan --dir "$TMP"
+expect "agent 没有 command -> rc=2" 2 node "$BIN" scan --dir "$TMP" --agent-command ""
+expect "命令行 --brief 覆盖配置" 0 node "$BIN" scan --dir "$TMP" --brief --write
+
+JT="$(mktemp -d)"
+expect "judge fixture init" 0 node "$BIN" init --dir "$JT"
+mkdir -p "$JT/src/orders"
+printf 'export function list() { return []; }\n' > "$JT/src/orders/export.js"
+node "$BIN" scan --dir "$JT" --write >/dev/null 2>&1
+printf '§1 概述\n' > "$JT/01-spec/doc-outline.txt"
+printf '| 章节 | 位置 | 处置 | REQ |\n| --- | --- | --- | --- |\n| §1 概述 | 00-docs/x.md §1 | REQ | REQ-001 |\n' > "$JT/01-spec/doc-map.md"
+printf 'frozen: true\nreq_rev: 1\n### REQ-001 订单列表\n- 来源: 00-docs/x.md §1\n- 优先级: P0\n- 陈述: 列表返回订单数组\n- 依据: code:src/orders/export.js#L1-L1\n- 可判定验收:\n  - A1 空仓返回空数组\n- 证据: 06-evidence/REQ-001/\n' > "$JT/01-spec/requirement.md"
+printf '{"version":1,"modules":[{"dir":"src/orders"}]}\n' > "$JT/.autoloop/agent-read.json"
+jspec() { bash -c "cd '$JT' && node gates/judge.mjs spec" 2>&1; }
+expect "初稿未复核 -> G1 红" 1 jspec
+printf '# 读码结论\n\n## src/orders\n- 只有 list()\n' > "$JT/01-spec/code-read.md"
+expect "复核后 G1 绿" 0 jspec
+sed -i "s#code:src/orders/export.js#code:src/orders/missing.js#" "$JT/01-spec/requirement.md"
+expect "依据指向不存在的文件 -> G1 红" 1 jspec
+sed -i "s#code:src/orders/missing.js\#L1-L1#doc:x.md §1#" "$JT/01-spec/requirement.md"
+printf 'shared_paths:\n  - path: package.json\n    owner: lead\nnodes:\n  - id: T-001\n    req: [REQ-001]\n    deps: []\n    acceptance: [A1]\n    write_paths:\n      - 04-src/orders.js\n      - 05-test/cases/T-001.md\n' > "$JT/03-plan/plan.yaml"
+jplan() { bash -c "cd '$JT' && node gates/judge.mjs plan" 2>&1; }
+expect "读码清单有记录 -> G3 绿" 0 jplan
+printf '# 读码结论\n\n（漏了模块）\n' > "$JT/01-spec/code-read.md"
+expect "读码清单没记录 -> G3 红" 1 jplan
+rm -rf "$JT"
+
 printf '\n通过 %s / 失败 %s\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

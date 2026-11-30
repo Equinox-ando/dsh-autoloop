@@ -42,6 +42,8 @@ Callers must treat only 0 as success. 3 is not 0: it must carry a reason into AC
     npx autoloop scan . --json       # machine readable (same object)
     npx autoloop scan . --write      # also save .autoloop/scan.json
     npx autoloop scan . --draft      # also write module-derived spec/plan drafts
+    npx autoloop scan . --brief      # reading assignment only (default)
+    npx autoloop scan . --agent      # run scan.agent.command once, keep its draft
 
 It reports git state (branch, dirty files, last commit date), whether the skeleton is
 already initialized, template conflicts (same-named file with *different* content, which
@@ -110,6 +112,48 @@ monorepos (`packages/*`, `apps/*`), Python (`src/<pkg>`).
 When the walk is cut by the depth limit or the 4000-file cap the report says
 `已到深度上限 ...`: conclusions hold for what was scanned, and *not scanned* is printed,
 never silently treated as *absent*.
+## Code reading: brief vs agent
+
+`scan` (and therefore `init`) always writes a reading assignment:
+
+- `.autoloop/read-list.json` - modules, files with line counts, entry points, test files,
+  truncation flags, and the instructions for the reader.
+- `01-spec/code-map.draft.md` - module table, import edges, and the files to read per module.
+
+Who does the reading is a config choice:
+
+    { "scan": { "codeReading": "brief",
+                "agent": { "command": ["node", "tools/read-agent.mjs"], "timeoutMs": 600000 } } }
+
+| mode | what `scan` does | what S1 must do |
+| --- | --- | --- |
+| `brief` (default) | writes the assignment only | a reading agent reads the files and writes `01-spec/code-read.md`: module -> files read -> conclusion -> uncertainty. Each REQ gets `- 依据: code:<path>#Lx-Ly` (or `doc:<section>`) |
+| `agent` | runs `scan.agent.command`, feeds the assignment as JSON on stdin, expects one JSON object back | reviews that draft item by item and still writes `01-spec/code-read.md` |
+
+CLI overrides, in order of precedence over the file: `--brief`, `--agent`,
+`--agent-command "<cmd>"` (an empty value clears the command), `--agent-timeout <ms>`.
+
+The runner contract: stdin is the assignment; stdout is exactly one JSON object, no
+markdown fence:
+
+    {"summary": "...",
+     "modules": [{"dir": "packages/api", "responsibility": "...",
+                  "behaviors": ["..."], "references": ["..."], "uncertainties": ["..."]}],
+     "open_questions": []}
+
+`AUTOLOOP_READ_LIST` points at the assignment file. A timeout, a non-zero exit,
+unparseable output, empty `modules`, or modules that match nothing in the assignment all
+exit **2** and write `.autoloop/agent-read.last.log`. Any previous `agent-read.json` /
+`01-spec/code-read.draft.md` is deleted on failure, so a stale draft cannot pass as this
+run's work. There is no fallback to `brief`: "could not determine" must never read as
+"read".
+
+Agent output is a draft (`reviewed: false`), never evidence. G1 checks facts only: every
+`code:` path in a `依据` line must exist; if `.autoloop/agent-read.json` exists,
+`01-spec/code-read.md` must mention every module it lists (an unreviewed draft does not
+count as reading); G3 requires every module in the read-list to appear in
+`code-read.md`. Whether the reading is *correct* is not machine-checkable - that stays
+with the verifier.
 ## Scope of L1
 
 Implemented judgments: G0 intake, G1 spec, G3 plan, G4 node, G6 traceability+defects,
@@ -125,6 +169,9 @@ G8 (reproducible delivery) now ship **reference implementations** in
   satisfy it.
 - G8: `08-delivery/run-all.sh` parses and is executable, VERSION matches CHANGELOG, a
   lockfile exists, and a REPRO log carries `sha256` + `run_id`.
+
+G1 and G3 also check that reading claims point at real files and cover the declared
+modules (see *Code reading* above); they never judge whether the conclusion is right.
 
 G7 stays project-optional: without `gates/project/G7.sh` only the structural baseline runs.
 A generic plugin cannot judge "is this architecture good", so every project gate proves

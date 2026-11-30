@@ -13,9 +13,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { detectScan, renderScan, saveScan, writeDocOutlineSeed } from "../lib/scan.mjs";
+import { collectFiles, detectScan, renderScan, saveScan, writeDocOutlineSeed } from "../lib/scan.mjs";
 import { writeDrafts } from "../lib/layout.mjs";
 import { loadConfig } from "../lib/config.mjs";
+import { buildReadList, readListSummary, writeReadList, writeCodeMapDraft } from "../lib/readlist.mjs";
+import { runAgentRead, writeAgentArtifacts, writeAgentFailure } from "../lib/agent.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TEMPLATES = path.resolve(HERE, "..", "templates");
@@ -23,7 +25,7 @@ const BUNDLED_GATES = ["gate.sh", "judge.mjs"];
 const PLACEHOLDER = "<待填";
 
 function parseArgv(argv) {
-  const out = { _: [], dir: process.cwd(), force: false, node: null, json: false, write: false, draft: false, configPath: null, src: [], modulesGlobs: [], docsDirs: [], depth: 0 };
+  const out = { _: [], dir: process.cwd(), force: false, node: null, json: false, write: false, draft: false, configPath: null, src: [], modulesGlobs: [], docsDirs: [], depth: 0, agent: false, brief: false, agentCommand: null, agentTimeout: 0 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--dir") { out.dir = path.resolve(argv[++i] ?? "."); }
@@ -37,6 +39,10 @@ function parseArgv(argv) {
     else if (a === "--modules-glob") { const v = argv[++i]; if (v) out.modulesGlobs.push(v); }
     else if (a === "--docs-dir") { const v = argv[++i]; if (v) out.docsDirs.push(v); }
     else if (a === "--depth") { const v = Number(argv[++i]); if (Number.isInteger(v) && v > 0) out.depth = v; }
+    else if (a === "--agent") { out.agent = true; }
+    else if (a === "--brief") { out.brief = true; }
+    else if (a === "--agent-command") { out.agentCommand = argv[++i] ?? null; }
+    else if (a === "--agent-timeout") { const v = Number(argv[++i]); if (Number.isInteger(v) && v >= 30000) out.agentTimeout = v; }
     else if (a === "-h" || a === "--help") { out.help = true; }
     else { out._.push(a); }
   }
@@ -56,7 +62,8 @@ function usage() {
   console.log([
     "autoloop - dsh-autoloop 骨架与门禁入口",
     "",
-    "  autoloop scan   [<dir>] [--json] [--write] [--draft]  接入前体检：git / 冲突 / 技术栈 / 测试 / 文档标题 / 模块草稿",
+    "  autoloop scan   [<dir>] [--json] [--write] [--draft] [--brief|--agent]",
+    "                            接入前体检：git / 冲突 / 技术栈 / 测试 / 文档标题 / 模块 / 读码任务书",
     "  autoloop init   [<dir>] [--force]          先体检再复制骨架（不覆盖已有文件；默认当前目录）",
     "  autoloop status [--dir <path>]             看最近门禁记录与剩余占位",
     "  autoloop gate <G0..G11> [--node <id>]      转调 gates/gate.sh",
@@ -67,6 +74,8 @@ function usage() {
     "",
     "  配置：项目根放 autoloop.config.json（sourceRoots / modules.globs / testGlobs / docsDirs / aliases / exclude / maxDepth）",
     "        或命令行覆盖：--config <file> --src <dir>（可重复）--modules-glob <g>（可重复）--docs-dir <dir>（可重复）--depth <n>",
+    "  读码：scan.codeReading = brief | agent；agent 要配 scan.agent.command（stdin 收任务书、stdout 回 JSON）",
+    "        CLI 覆盖：--brief / --agent / --agent-command \"<cmd>\" / --agent-timeout <ms>",
     "",
     "退出码：0 通过 / 1 不通过 / 2 无法判定 / 3 不适用（条件门）。",
     "2 与 3 都不是 0：判不了就必须说判不了。",
@@ -79,27 +88,73 @@ function templatePaths() {
 }
 
 function scanOptions(opts) {
-  const info = loadConfig(opts.dir, { configPath: opts.configPath, srcRoots: opts.src, modulesGlobs: opts.modulesGlobs, docsDirs: opts.docsDirs, depth: opts.depth });
+  const info = loadConfig(opts.dir, {
+    configPath: opts.configPath, srcRoots: opts.src, modulesGlobs: opts.modulesGlobs, docsDirs: opts.docsDirs, depth: opts.depth,
+    codeReading: opts.agent ? "agent" : opts.brief ? "brief" : undefined,
+    agentCommand: opts.agentCommand,
+    agentTimeout: opts.agentTimeout || 0,
+  });
   for (const w of info.warnings) console.error("[autoloop] 配置：" + w);
   return { templateFiles: templatePaths(), templateRoot: TEMPLATES, gatesRoot: path.resolve(HERE, "..", "gates"), config: info.config, configFile: info.file };
 }
 
+function runCodeReading(opts, so, rep, reason) {
+  const cfg = so.config;
+  const mode = cfg.scan.codeReading;
+  const { files } = collectFiles(opts.dir, cfg);
+  const rl = buildReadList(opts.dir, rep, files, mode);
+  const lines = [];
+  const rel = (p) => (p ? p.slice(opts.dir.length + 1) : "");
+  if (mode === "brief" && !opts.write && reason !== "init") {
+    lines.push("[autoloop] 读码任务书未写盘：加 --write 存 .autoloop/read-list.json");
+    return { rl, rc: 0, lines };
+  }
+  const rlFile = writeReadList(opts.dir, rl);
+  const map = writeCodeMapDraft(opts.dir, rl);
+  lines.push("[autoloop] 读码任务书 " + rel(rlFile) + "（" + readListSummary(rl) + "）");
+  if (map) lines.push("[autoloop] 代码地图草稿 " + rel(map));
+  if (mode !== "agent") {
+    lines.push("  模式 brief：S1 由读码代理逐文件读，读完写 01-spec/code-read.md（模块 -> 读过的文件 -> 结论 -> 不确定项），REQ 带 - 依据: code:<path>");
+    return { rl, rc: 0, lines };
+  }
+  const res = runAgentRead(opts.dir, cfg.scan.agent, rl);
+  if (!res.ok) {
+    const log = writeAgentFailure(opts.dir, res);
+    lines.push("[autoloop] agent 读码失败（" + res.code + "）：" + res.message);
+    lines.push("  未降级：没有 agent 产物，S1 不能假装读过。");
+    if (log) lines.push("  现场日志 " + rel(log));
+    lines.push("  改 brief（--brief）或修 scan.agent.command（--agent-command \"...\"）后重跑。");
+    return { rl, rc: 2, lines };
+  }
+  const art = writeAgentArtifacts(opts.dir, rl, res);
+  lines.push("[autoloop] agent 读码完成：" + res.covered + "/" + rl.modules.length + " 个模块，耗时 " + res.ms + "ms");
+  lines.push("  初稿 " + rel(art.jsonFile) + (art.md ? " / " + rel(art.md) : ""));
+  for (const w of (res.warnings || []).slice(0, 6)) lines.push("  注意 " + w);
+  lines.push("  初稿未复核：S1 必须逐条核对后写 01-spec/code-read.md，本文件不能当证据");
+  return { rl, rc: 0, lines };
+}
+
 function cmdScan(opts) {
-  const rep = detectScan(opts.dir, scanOptions(opts));
+  const so = scanOptions(opts);
+  const rep = detectScan(opts.dir, so);
   if (opts.json) {
     console.log(JSON.stringify(rep, null, 2));
     if (opts.write) console.error("[autoloop] 已写入 " + saveScan(opts.dir, rep));
+    const cr = runCodeReading(opts, so, rep, "scan");
+    for (const l of cr.lines) console.error(l);
     if (opts.draft) { const d = writeDrafts(opts.dir, rep.layout, rep.docs.headings); console.error("[autoloop] 草稿：" + (d ? d.reqFile + " / " + d.planFile : "未生成（无模块或骨架未初始化）")); }
-    process.exit(0);
+    process.exit(cr.rc);
   }
   for (const line of renderScan(rep)) console.log(line);
   if (opts.write) console.log("\n[autoloop] 已写入 " + saveScan(opts.dir, rep));
-  else console.log("\n（只读：加 --write 保存到 .autoloop/scan.json，加 --draft 生成计划草稿）");
+  else console.log("\n（只读：加 --write 保存到 .autoloop/scan.json 与 read-list.json，加 --draft 生成计划草稿）");
+  const cr = runCodeReading(opts, so, rep, "scan");
+  console.log("\n" + cr.lines.join("\n"));
   if (opts.draft) {
     const d = writeDrafts(opts.dir, rep.layout, rep.docs.headings);
     console.log(d ? "[autoloop] 草稿已生成：" + d.reqFile + "\n          " + d.planFile + "\n          （" + d.modules + " 个模块；<待填> 必须读代码后填成行为断言，草稿不能直接冻结）" : "[autoloop] 未生成草稿：没有识别到模块，或 01-spec/ 03-plan/ 尚未初始化");
   }
-  process.exit(0);
+  process.exit(cr.rc);
 }
 
 function cmdInit(opts) {
@@ -109,7 +164,8 @@ function cmdInit(opts) {
   }
   const dest = opts.dir;
   fs.mkdirSync(dest, { recursive: true });
-  const report = detectScan(dest, scanOptions(opts));
+  const so = scanOptions(opts);
+  const report = detectScan(dest, so);
   for (const line of renderScan(report)) console.log(line);
   console.log("");
   const files = walk(TEMPLATES, "", []);
@@ -157,10 +213,13 @@ function cmdInit(opts) {
   console.log("  4. bash gates/gate.sh G0");
   if (seed) console.log("  提示：文档标题已抽到 " + seed.slice(dest.length + 1) + "，核对后覆盖 01-spec/doc-outline.txt（G1 的覆盖率分母）");
   if (drafts) console.log("  提示：已按 " + drafts.modules + " 个模块生成 " + drafts.reqFile.slice(dest.length + 1) + " 与 " + drafts.planFile.slice(dest.length + 1) + "（草稿含 <待填>，填完再并入正式 spec）");
+  const cr = runCodeReading(opts, so, report, "init");
+  for (const l of cr.lines) console.log(l);
   if (skipped.length) {
     console.log("");
     console.log("跳过的文件（已存在，未覆盖）：" + skipped.slice(0, 8).join(", ") + (skipped.length > 8 ? " ..." : ""));
   }
+  return cr.rc;
 }
 
 function cmdStatus(opts) {
@@ -195,6 +254,15 @@ function cmdStatus(opts) {
   console.log("剩余占位 " + PLACEHOLDER + ">：");
   if (!placeholders.length) console.log("  （无）");
   else for (const p of placeholders) console.log("  " + p);
+  const rlFile = path.join(dest, ".autoloop", "read-list.json");
+  if (fs.existsSync(rlFile)) {
+    let mods = "?";
+    try { mods = JSON.parse(fs.readFileSync(rlFile, "utf8")).modules.length; } catch {}
+    const codeRead = fs.existsSync(path.join(dest, "01-spec", "code-read.md"));
+    const draft = fs.existsSync(path.join(dest, ".autoloop", "agent-read.json"));
+    console.log("");
+    console.log("读码：" + (codeRead ? "S1 已读（01-spec/code-read.md）" : "S1 还没读（没有 01-spec/code-read.md）") + (draft ? "；有 agent 初稿未复核" : "") + "；任务书 " + mods + " 个模块");
+  }
 }
 
 function readRecords(dir) {
@@ -487,7 +555,7 @@ const opts = parseArgv(process.argv.slice(2));
 const cmd = opts._[0];
 if (opts.help || !cmd || cmd === "help") { usage(); process.exit(0); }
 if (cmd === "scan") { if (opts._[1]) opts.dir = path.resolve(opts._[1]); cmdScan(opts); }
-if (cmd === "init") { if (opts._[1]) opts.dir = path.resolve(opts._[1]); cmdInit(opts); process.exit(0); }
+if (cmd === "init") { if (opts._[1]) opts.dir = path.resolve(opts._[1]); process.exit(cmdInit(opts) || 0); }
 if (cmd === "status") { cmdStatus(opts); process.exit(0); }
 if (cmd === "gate") { cmdGate(opts); }
 if (cmd === "next") { cmdNext(opts); }
