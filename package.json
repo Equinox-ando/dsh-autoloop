@@ -1,6 +1,6 @@
 {
   "name": "dsh-autoloop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Full-lifecycle autonomous delivery for DSH: requirement-to-evidence gate runner. Ships a runtime skill, project templates, and exit-code gates (G0-G11) so an agent can run analysis, planning, implementation, testing, browser verification, review and release without a human in the loop.",
   "license": "MIT",
   "type": "module",

@@ -15,6 +15,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { detectScan, renderScan, saveScan, writeDocOutlineSeed } from "../lib/scan.mjs";
 import { writeDrafts } from "../lib/layout.mjs";
+import { loadConfig } from "../lib/config.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TEMPLATES = path.resolve(HERE, "..", "templates");
@@ -22,7 +23,7 @@ const BUNDLED_GATES = ["gate.sh", "judge.mjs"];
 const PLACEHOLDER = "<待填";
 
 function parseArgv(argv) {
-  const out = { _: [], dir: process.cwd(), force: false, node: null, json: false, write: false, draft: false };
+  const out = { _: [], dir: process.cwd(), force: false, node: null, json: false, write: false, draft: false, configPath: null, src: [], modulesGlobs: [], docsDirs: [], depth: 0 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--dir") { out.dir = path.resolve(argv[++i] ?? "."); }
@@ -31,6 +32,11 @@ function parseArgv(argv) {
     else if (a === "--json") { out.json = true; }
     else if (a === "--write") { out.write = true; }
     else if (a === "--draft") { out.draft = true; }
+    else if (a === "--config") { out.configPath = argv[++i] ?? null; }
+    else if (a === "--src") { const v = argv[++i]; if (v) out.src.push(v); }
+    else if (a === "--modules-glob") { const v = argv[++i]; if (v) out.modulesGlobs.push(v); }
+    else if (a === "--docs-dir") { const v = argv[++i]; if (v) out.docsDirs.push(v); }
+    else if (a === "--depth") { const v = Number(argv[++i]); if (Number.isInteger(v) && v > 0) out.depth = v; }
     else if (a === "-h" || a === "--help") { out.help = true; }
     else { out._.push(a); }
   }
@@ -59,6 +65,9 @@ function usage() {
     "  autoloop report [--dir <path>]             生成 07-acceptance/ACCEPTANCE.md（要求 G6 全绿）",
     "  autoloop help",
     "",
+    "  配置：项目根放 autoloop.config.json（sourceRoots / modules.globs / testGlobs / docsDirs / aliases / exclude / maxDepth）",
+    "        或命令行覆盖：--config <file> --src <dir>（可重复）--modules-glob <g>（可重复）--docs-dir <dir>（可重复）--depth <n>",
+    "",
     "退出码：0 通过 / 1 不通过 / 2 无法判定 / 3 不适用（条件门）。",
     "2 与 3 都不是 0：判不了就必须说判不了。",
   ].join("\n"));
@@ -69,8 +78,14 @@ function templatePaths() {
   return files.concat(BUNDLED_GATES.map((n) => "gates/" + n));
 }
 
+function scanOptions(opts) {
+  const info = loadConfig(opts.dir, { configPath: opts.configPath, srcRoots: opts.src, modulesGlobs: opts.modulesGlobs, docsDirs: opts.docsDirs, depth: opts.depth });
+  for (const w of info.warnings) console.error("[autoloop] 配置：" + w);
+  return { templateFiles: templatePaths(), templateRoot: TEMPLATES, gatesRoot: path.resolve(HERE, "..", "gates"), config: info.config, configFile: info.file };
+}
+
 function cmdScan(opts) {
-  const rep = detectScan(opts.dir, { templateFiles: templatePaths(), templateRoot: TEMPLATES, gatesRoot: path.resolve(HERE, "..", "gates") });
+  const rep = detectScan(opts.dir, scanOptions(opts));
   if (opts.json) {
     console.log(JSON.stringify(rep, null, 2));
     if (opts.write) console.error("[autoloop] 已写入 " + saveScan(opts.dir, rep));
@@ -94,7 +109,7 @@ function cmdInit(opts) {
   }
   const dest = opts.dir;
   fs.mkdirSync(dest, { recursive: true });
-  const report = detectScan(dest, { templateFiles: templatePaths(), templateRoot: TEMPLATES, gatesRoot: path.resolve(HERE, "..", "gates") });
+  const report = detectScan(dest, scanOptions(opts));
   for (const line of renderScan(report)) console.log(line);
   console.log("");
   const files = walk(TEMPLATES, "", []);
@@ -131,6 +146,7 @@ function cmdInit(opts) {
   const seed = writeDocOutlineSeed(dest, report.docs.headings);
   const drafts = writeDrafts(dest, report.layout, report.docs.headings);
   console.log("[autoloop] 骨架就绪：" + dest);
+  if (report.config && report.config.file) console.log("  配置 " + report.config.file.replace(/\\/g, "/"));
   console.log("  新建 " + created + " 个文件" + (skipped.length ? "，跳过已存在 " + skipped.length + " 个" : ""));
   console.log("");
   console.log("建议 target：" + report.suggest.target + (report.suggest.targetWhy.length ? "（依据: " + report.suggest.targetWhy.join("；") + "）" : "（未发现 CI/容器证据）"));

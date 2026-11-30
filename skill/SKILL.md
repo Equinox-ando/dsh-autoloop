@@ -175,6 +175,19 @@ monitoring.md 五件事齐、日志字段 ≥4、备份恢复到临时库真跑�
 草稿里的 `<待填>` 是故意的——规则只能看到模块存在，看不到行为对不对。并入正式 spec 前必须读代码，
 把陈述与 A1 改成可判真假的行为断言；直接抄草稿过不了 G1。
 
+### 目录不按惯例时：autoloop.config.json
+
+默认识别源码根 `src/ lib/ app/ internal/ cmd/ pkg/ packages/ apps/ modules/` 与文档目录 `docs/ doc/ documentation/ 00-docs/`。
+不符合惯例**不要让它猜**——项目根放 `autoloop.config.json`（或用 `--config` 指别处）：
+
+    { "sourceRoots": ["server", "client"], "modules": { "globs": ["services/*"] },
+      "testGlobs": ["**/*.test.ts"], "docsDirs": ["spec"], "aliases": { "@srv": "server" },
+      "exclude": ["generated"], "maxDepth": 8 }
+
+命令行覆盖：`--src <dir>` / `--modules-glob <g>` / `--docs-dir <dir>`（这几个可重复）`--depth <n>` / `--config <file>`；
+命令行优先于文件，未知键会提示并忽略。无配置时才自动识别 Maven/Gradle（`<module>` 或单模块 `src/main/java`）、
+Go（cmd/internal/pkg 的子目录）、monorepo（packages/* apps/*）、Python（src/<pkg>）。
+深度默认 8（上限 24，另有 4000 文件上限）；**被截断时报告会写「已到深度上限」**——没扫到 ≠ 没有。
 记录由 gate.sh 自己写进 .autoloop/gate.json（含 run-all.sh 直调的场合），最多留 200 条。
 不要手工改这个文件，也不要转述它：门禁结论只能来自退出码。
 

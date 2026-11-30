@@ -75,6 +75,41 @@ Nothing is merged automatically: drafts never overwrite `requirement.md` / `plan
 and copying a draft verbatim still fails G1 on `<待填>`. `init` generates both drafts when it
 finds modules; `scan --draft` regenerates them for an already-initialized repo.
 
+## Configuring the scan
+
+The defaults assume conventional layouts (`src/`, `packages/*`, `docs/`). When a repo does
+not follow them, do not make the tool guess: put `autoloop.config.json` at the repo root
+(or point at another file with `--config <file>`).
+
+    {
+      "sourceRoots": ["server", "client"],
+      "modules": { "globs": ["services/*"] },
+      "testGlobs": ["**/*.test.ts", "tests/**/*.py"],
+      "docsDirs": ["spec", "docs"],
+      "aliases": { "@srv": "server" },
+      "exclude": ["generated"],
+      "maxDepth": 8
+    }
+
+| key | meaning |
+| --- | --- |
+| `sourceRoots` | directories whose children are modules (`server/api`, `client/web`) |
+| `modules.globs` | module directories matched against the whole tree (`services/*`); wins over `sourceRoots` |
+| `testGlobs` | which files count as tests; replaces the built-in heuristics |
+| `docsDirs` | directories scanned for requirement headings (default `docs doc documentation 00-docs`) |
+| `aliases` | import prefix to path map (`@srv/x` -> `server/x`), used when drawing module edges |
+| `exclude` | path prefixes skipped entirely |
+| `maxDepth` | directory depth limit, default 8, hard cap 24 (files still capped at 4000) |
+
+Every key can be overridden per run: `--src`, `--modules-glob`, `--docs-dir` (repeatable),
+`--depth`, `--config`. The command line wins over the file; unknown keys are reported and
+ignored. Auto-detection is used only when no config is found: Maven/Gradle (`pom.xml`
+`<module>` list, or a single `src/main/java`), Go (`cmd/`, `internal/`, `pkg/` children),
+monorepos (`packages/*`, `apps/*`), Python (`src/<pkg>`).
+
+When the walk is cut by the depth limit or the 4000-file cap the report says
+`已到深度上限 ...`: conclusions hold for what was scanned, and *not scanned* is printed,
+never silently treated as *absent*.
 ## Scope of L1
 
 Implemented judgments: G0 intake, G1 spec, G3 plan, G4 node, G6 traceability+defects,
