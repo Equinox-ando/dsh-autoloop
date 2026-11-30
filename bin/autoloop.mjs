@@ -20,6 +20,7 @@ import { loadConfig } from "../lib/config.mjs";
 import { buildReadList, readListSummary, writeReadList, writeCodeMapDraft } from "../lib/readlist.mjs";
 import { runAgentRead, writeAgentArtifacts, writeAgentFailure } from "../lib/agent.mjs";
 import { adoptFor, renderAdopt, writeAdopt } from "../lib/adopt.mjs";
+import { runCases } from "../lib/run.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TEMPLATES = path.resolve(HERE, "..", "templates");
@@ -27,7 +28,7 @@ const BUNDLED_GATES = ["gate.sh", "judge.mjs"];
 const PLACEHOLDER = "<待填";
 
 function parseArgv(argv) {
-  const out = { _: [], dir: process.cwd(), force: false, node: null, json: false, write: false, draft: false, configPath: null, src: [], modulesGlobs: [], docsDirs: [], depth: 0, agent: false, brief: false, native: false, agentCommand: null, agentTimeout: 0, intent: null };
+  const out = { _: [], dir: process.cwd(), force: false, node: null, json: false, write: false, draft: false, configPath: null, src: [], modulesGlobs: [], docsDirs: [], depth: 0, agent: false, brief: false, native: false, agentCommand: null, agentTimeout: 0, intent: null, builder: null, verifier: null, testId: null, timeout: 0, dryRun: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--dir") { out.dir = path.resolve(argv[++i] ?? "."); }
@@ -45,6 +46,11 @@ function parseArgv(argv) {
     else if (a === "--brief") { out.brief = true; }
     else if (a === "--native") { out.native = true; }
     else if (a === "--intent") { out.intent = argv[++i] ?? null; }
+    else if (a === "--builder") { out.builder = argv[++i] ?? null; }
+    else if (a === "--verifier") { out.verifier = argv[++i] ?? null; }
+    else if (a === "--test") { out.testId = argv[++i] ?? null; }
+    else if (a === "--timeout") { const v = Number(argv[++i]); if (Number.isInteger(v) && v > 0) out.timeout = v; }
+    else if (a === "--dry-run") { out.dryRun = true; }
     else if (a === "--agent-command") { out.agentCommand = argv[++i] ?? null; }
     else if (a === "--agent-timeout") { const v = Number(argv[++i]); if (Number.isInteger(v) && v >= 30000) out.agentTimeout = v; }
     else if (a === "-h" || a === "--help") { out.help = true; }
@@ -74,6 +80,9 @@ function usage() {
     "  autoloop adopt  [<dir>] [--intent <kind>] [--json] [--write]",
     "                            场景分类：按资产+意图给场景/建议 provenance/缺件/下一步（只读，--write 存 .autoloop/adopt.json）",
     "                            意图：greenfield | extend | bugfix | test-only",
+    "  autoloop run    [--node <id>] [--test <T-xxx>] --builder <id> --verifier <id>",
+    "                  [--timeout <ms>] [--dry-run] [--json] [--dir <path>]",
+    "                            真跑用例的「执行」命令行，把 stdout/stderr 存 06-evidence/、15 列结果写 05-test/results/",
     "  autoloop next   [--dir <path>]             下一个该变绿的门（读 gate.json 算出来）",
     "  autoloop doctor [--dir <path>]             环境与仓库体检（缺什么会红）",
     "  autoloop report [--dir <path>]             生成 07-acceptance/ACCEPTANCE.md（要求 G6 全绿）",
@@ -583,12 +592,40 @@ function cmdAdopt(opts) {
   process.exit(res.scenario === "S0" ? 2 : 0);
 }
 
+function cmdRun(opts) {
+  const summary = runCases(opts.dir, {
+    node: opts.node, test: opts.testId, builder: opts.builder, verifier: opts.verifier,
+    timeoutMs: opts.timeout || 600000, dryRun: opts.dryRun,
+  });
+  if (opts.json) {
+    console.log(JSON.stringify({
+      dryRun: summary.dryRun,
+      problems: summary.problems,
+      cases: summary.cases.map((c) => ({ file: c.file, testId: c.testId, req: c.req, acceptance: c.acceptance, kind: c.kind, invoke: c.invoke })),
+      ran: summary.ran.map((r) => ({ test: r.case.testId, pass: r.pass, exit: r.exit, resultFile: r.resultFile, evidence: r.evidence })),
+      refused: summary.refused.map((r) => ({ file: r.case.file, reason: r.reason })),
+    }, null, 2));
+  } else {
+    console.log("[autoloop] run：" + summary.cases.length + " 个用例" + (opts.node ? "（节点 " + opts.node + "）" : "") + (summary.dryRun ? "（dry-run，不执行）" : ""));
+    for (const r of summary.ran) {
+      if (r.dryRun) { console.log("  · " + r.case.testId + "  " + (r.case.invoke || "(缺执行行)")); continue; }
+      console.log("  " + (r.pass ? "PASS" : "FAIL") + " " + r.case.testId + "  exit=" + r.exit + "  → " + r.resultFile);
+    }
+    for (const r of summary.refused) console.log("  SKIP " + r.case.testId + "  " + r.reason);
+    for (const p of summary.problems) console.log("[autoloop] " + p);
+    if (summary.ran.length && !summary.dryRun) console.log("[autoloop] 下一步：node gates/judge.mjs trace --build，然后 bash gates/gate.sh G6");
+  }
+  if (summary.problems.length || summary.refused.length || !summary.ran.length) process.exit(2);
+  process.exit(summary.failed.length ? 1 : 0);
+}
+
 const opts = parseArgv(process.argv.slice(2));
 const cmd = opts._[0];
 if (opts.help || !cmd || cmd === "help") { usage(); process.exit(0); }
 if (cmd === "scan") { if (opts._[1]) opts.dir = path.resolve(opts._[1]); cmdScan(opts); }
 if (cmd === "init") { if (opts._[1]) opts.dir = path.resolve(opts._[1]); process.exit(cmdInit(opts) || 0); }
 if (cmd === "adopt") { if (opts._[1]) opts.dir = path.resolve(opts._[1]); cmdAdopt(opts); }
+if (cmd === "run") { if (opts._[1]) opts.dir = path.resolve(opts._[1]); cmdRun(opts); }
 if (cmd === "status") { cmdStatus(opts); process.exit(0); }
 if (cmd === "gate") { cmdGate(opts); }
 if (cmd === "next") { cmdNext(opts); }

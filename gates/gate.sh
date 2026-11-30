@@ -117,6 +117,9 @@ case "$GATE" in
     ok "需求核查：全绿 / 证据齐 / 验收全覆盖 / 无手改 / 变更留痕" ;;
   G7)
     command -v node >/dev/null 2>&1 || skip no-node "G7 需要 node"
+    if [ -f "$ROOT/.autoloop/baseline.json" ] && grep -qE '"source"[[:space:]]*:[[:space:]]*"report"' "$ROOT/.autoloop/baseline.json" && [ -z "${AUTOLOOP_BASELINE_REPORT:-}" ]; then
+      skip baseline-report-missing "基线来自测试报告：设 AUTOLOOP_BASELINE_REPORT=<junit|tap 文件>（可加 AUTOLOOP_BASELINE_FORMAT）再跑 G7，否则没有当前报告可比"
+    fi
     run baseline --check
     if [ -f "$ROOT/gates/project/G7.sh" ]; then bash "$ROOT/gates/project/G7.sh" || fail "项目侧回归脚本失败"; fi
     ok "回归：基线用例全在且无退化" ;;

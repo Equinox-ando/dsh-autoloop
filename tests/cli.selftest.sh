@@ -177,7 +177,9 @@ mkdir -p "$CT/01-spec/changes"
 printf '# CR-001\n\n- 标题: 加排序\n- 发起人: lead\n- 批准人: owner\n- 日期: 2026-11-30\n- 是否改需求: yes\n- 提升到 req_rev: 2\n- 影响 REQ: REQ-001\n- 理由: 用户要求倒序\n' > "$CT/01-spec/changes/CR-001.md"
 expect "有 CR 但条目没标 rev -> 红" 1 jch
 printf -- '- rev: 2\n' >> "$CT/01-spec/requirement.md"
-expect "CR 齐且条目标了 rev -> 绿" 0 jch
+expect "CR 改了需求但漏重开节点 -> 红" 1 jch
+printf -- '- 重开节点: T-001, T-002\n' >> "$CT/01-spec/changes/CR-001.md"
+expect "CR 齐且重开受影响节点 -> 绿" 0 jch
 
 jd() { bash -c "cd '$CT' && node gates/judge.mjs defects" 2>&1; }
 printf 'id,severity,req_id,repro,fixed_commit,regression_test,closed_by,closed_at\n' > "$CT/05-test/defects.csv"
@@ -187,6 +189,53 @@ expect "blocker 缺失败现场 -> 红" 1 jd
 printf 'id,severity,req_id,repro,fail_commit,fail_evidence,fixed_commit,regression_test,closed_by,closed_at\nD-001,minor,REQ-001,x,,,abc1234,T-001,reviewer-1,2026-11-30\n' > "$CT/05-test/defects.csv"
 expect "minor 不要求失败现场 -> 绿" 0 jd
 rm -rf "$CT"
+
+# ---------- run 真执行 / TAP 导入 / 报告基线 / 缺陷统计 ----------
+RT="$(mktemp -d)"
+expect "run fixture init" 0 node "$BIN" init --dir "$RT"
+mkdir -p "$RT/src/app"
+printf '%s\n' 'export const x = 1;' > "$RT/src/app/index.js"
+printf '%s\n' 'frozen: true' 'req_rev: 1' '' '### REQ-001 加法' '- 来源: 代码 src/app' '- 优先级: P0' '- 陈述: add 返回和' '- 可判定验收:' '  - A1 1+1=2' '- 证据: 06-evidence/REQ-001/' > "$RT/01-spec/requirement.md"
+printf '%s\n' 'nodes:' '  - id: T-001' '    req: [REQ-001]' '    acceptance: [A1]' '    deps: []' '    write_paths:' '      - src/app/' '      - 05-test/cases/T-001.md' > "$RT/03-plan/plan.yaml"
+printf '%s\n' '# T-001' '' 'case_author: cw-1' '' '- 覆盖需求: REQ-001' '- 覆盖验收: A1' '- 类型: unit' '- 执行: node -e "process.exit(0)"' > "$RT/05-test/cases/T-001.md"
+git -C "$RT" init -q -b main
+git -C "$RT" config user.email run@example.com
+git -C "$RT" config user.name run
+git -C "$RT" add -A
+git -C "$RT" commit -q -m fixture
+rrun() { ( cd "$RT" && node "$BIN" run "$@" ); }
+expect "run 真跑用例 -> rc=0" 0 rrun --node T-001 --builder b1 --verifier v1
+if ls "$RT/05-test/results/"*.json >/dev/null 2>&1 && ls "$RT/06-evidence/REQ-001/"*.log >/dev/null 2>&1; then pass=$((pass + 1)); printf 'OK   run 产出结果与证据\n'; else fail=$((fail + 1)); printf 'BAD  run 没产出结果或证据\n'; fi
+trace1() { ( cd "$RT" && node gates/judge.mjs trace --build && node gates/judge.mjs trace --check ); }
+expect "run 的结果能进 trace（build+check）-> rc=0" 0 trace1
+expect "run builder==verifier -> rc=2" 2 rrun --node T-001 --builder b1 --verifier b1
+expect "run case_author==builder -> rc=2" 2 rrun --node T-001 --builder cw-1 --verifier v1
+expect "run dry-run 不执行 -> rc=0" 0 rrun --node T-001 --builder b1 --verifier v1 --dry-run
+printf '%s\n' '# T-001' '' 'case_author: cw-1' '' '- 覆盖需求: REQ-001' '- 覆盖验收: A1' '- 类型: unit' '- 执行: node -e "process.exit(3)"' > "$RT/05-test/cases/T-001.md"
+expect "run 用例失败 -> rc=1" 1 rrun --node T-001 --builder b1 --verifier v1
+printf '%s\n' 'ok 1 - adds' 'not ok 2 - fails' 'ok 3 - skipped # SKIP not today' > "$RT/report.tap"
+printf '%s\n' '01-spec' > /dev/null
+HEAD="$(git -C "$RT" rev-parse HEAD)"
+printf '%s\n' "{\"builder\":\"b1\",\"verifier\":\"v1\",\"case_author\":\"cw-1\",\"commit\":\"$HEAD\",\"kind\":\"unit\",\"invoke\":\"tap\",\"evidence\":\"06-evidence/REQ-001/tap.log\",\"req_id\":\"REQ-001\",\"acceptance\":\"A1\",\"tests\":{\"adds\":{\"test_id\":\"T-101\"},\"fails\":{\"test_id\":\"T-102\"},\"skipped\":{\"test_id\":\"T-103\",\"waived\":true}}}" > "$RT/tap-map.json"
+mkdir -p "$RT/06-evidence/REQ-001"; printf 'tap\n' > "$RT/06-evidence/REQ-001/tap.log"
+jr() { ( cd "$RT" && node gates/judge.mjs "$@" ); }
+expect "tap 导入 -> rc=0" 0 jr result --from tap report.tap --map tap-map.json
+if ls "$RT/05-test/results/tap-report.json" >/dev/null 2>&1; then pass=$((pass + 1)); printf 'OK   tap 导入产出结果文件\n'; else fail=$((fail + 1)); printf 'BAD  tap 导入没写结果\n'; fi
+printf '%s\n' 'ok 9 - mystery' > "$RT/report-extra.tap"
+expect "tap 有未映射用例 -> rc=1" 1 jr result --from tap report-extra.tap --map tap-map.json
+expect "baseline --from tap 锁基线 -> rc=0" 0 jr baseline --from tap report.tap --write
+bcheck() { ( cd "$RT" && AUTOLOOP_BASELINE_REPORT=report.tap node gates/judge.mjs baseline --check ); }
+expect "baseline 对同一报告 -> 绿" 0 bcheck
+printf '%s\n' 'ok 1 - adds' 'ok 3 - skipped # SKIP' > "$RT/report-lite.tap"
+bcheck2() { ( cd "$RT" && AUTOLOOP_BASELINE_REPORT=report-lite.tap node gates/judge.mjs baseline --check ); }
+expect "baseline 少用例 -> 红" 1 bcheck2
+printf '%s\n' 'id,severity,req_id,repro,fail_commit,fail_evidence,fixed_commit,regression_test,closed_by,closed_at' 'D-001,minor,REQ-001,x,,,,,qa-1,2026-11-30' > "$RT/05-test/defects.csv"
+dstats() { ( cd "$RT" && node gates/judge.mjs defects --stats ); }
+out="$(dstats 2>&1)"
+expect "defects --stats -> rc=0" 0 dstats
+expect_contains "defects --stats 输出统计" "缺陷统计：" "$out"
+rm -rf "$RT"
+
 
 # ---------- adopt：场景分类与代码大纲种子 ----------
 AD="$(mktemp -d)"

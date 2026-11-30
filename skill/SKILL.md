@@ -308,4 +308,38 @@ G0 只在 .autoloop/adopt.json 与 brief.md 的 provenance 不一致时打印一
 
 配套：init / scan --write 会在有模块时写 01-spec/code-outline.seed.txt（一行一个模块）。
 核对（删掉不该出现的目录）后改名 code-outline.txt，G0 才认；种子文件本身不算分母。
+## 13. 真跑用例 / 报告基线 / 变更影响面
+
+### 13.1 用 run 产出结果（不要手写 05-test/results）
+
+    autoloop run --node T-001 --builder <实现者> --verifier <验证者>
+    autoloop run --builder <实现者> --verifier <验证者> --dry-run
+
+用例文件要写 4 行：`case_author:`、`- 覆盖需求:`、`- 覆盖验收:`、`- 执行: <命令>`。
+run 在仓库根用 bash -c 执行，先写 06-evidence/<REQ>/<T-id>-<run_id>.log（含退出码与 commit），
+再写 05-test/results/<T-id>-<run_id>.json（15 列，commit=HEAD）。
+拒跑（rc=2，不写任何结果）：缺执行行/命令还是 <待填>/缺 case_author/case_author==builder/
+builder==verifier/不是 git 仓/覆盖需求与验收无法一对一配对。退出码：0 全绿 / 1 有失败 / 2 没跑成。
+
+### 13.2 报告基线（S4/S7 的 G7 分母）
+
+    node gates/judge.mjs baseline --from junit report.xml --write
+    node gates/judge.mjs baseline --from tap report.tap --write
+    AUTOLOOP_BASELINE_REPORT=report.xml node gates/judge.mjs baseline --check
+
+锁的是「用例身份 + 当时通过状态」，不是行为等价：它只能证明同名用例仍通过。
+基线来源是报告时，G7 若没给当前报告 → exit 2（判不了），不是 0。
+
+### 13.3 TAP 导入与缺陷统计
+
+    node gates/judge.mjs result --from tap report.tap --map <映射.json>
+
+TAP 的 `# SKIP`/`# TODO` 都按 skip 处理（映射里写 waived: true 才放行），run_at 取文件 mtime。
+`node gates/judge.mjs defects --stats` 在原有校验后打印按严重级/关联 REQ/回归用例的统计。
+
+### 13.4 变更影响面交叉校验
+
+CR 列了「影响 REQ」后，这些 REQ 在 03-plan/plan.yaml 里被哪些节点覆盖，那些节点就必须出现在
+CR 的「重开节点」里；漏一个 G6 的 judge changes 直接红（需求变了，旧节点的证据不能继续算数）。
+
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // dsh-autoloop 结构判定器。只读仓库；成功 exit 0，失败打印原因 exit 1。
-// 用法: node gates/judge.mjs <spec|plan|trace --build|trace --check|node <id>|baseline --check|perf|result --from junit <报告> --map <映射>>
-import { readFileSync, existsSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
+// 用法: node gates/judge.mjs <spec|plan|trace --build|trace --check|node <id>|baseline [--from junit|tap <报告>] [--write]|perf|defects [--stats]|result --from junit|tap <报告> --map <映射>|changes>
+import { readFileSync, existsSync, readdirSync, writeFileSync, mkdirSync, statSync } from "node:fs";
 import { dirname, join, resolve, isAbsolute } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -336,19 +336,71 @@ function cmdNode(id) {
   console.log(id + " 通过：" + rows.length + " 条用例全绿");
 }
 
-function cmdBaseline(write) {
-  const rows = loadResults();
-  const cases = rows.map((r) => r.test_id).sort();
+function parseReport(fmt, file) {
+  if (fmt === "junit") return parseJunit(file);
+  if (fmt === "tap") return parseTap(file);
+  boom("--from 只支持 junit|tap: " + fmt);
+}
+function cmdBaseline(args) {
+  let write = false, fmt = null, src = null;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--write") write = true;
+    else if (a === "--check") continue;
+    else if (a === "--from") { fmt = args[i + 1]; src = args[i + 2]; i += 2; }
+    else boom("未知参数: " + a);
+  }
   const f = ".autoloop/baseline.json";
-  if (write) { mkdirSync(P(".autoloop"), { recursive: true }); writeFileSync(P(f), JSON.stringify({ cases, results: Object.fromEntries(rows.map((r) => [r.test_id, r.result])) }, null, 2)); console.log("已写入基线 " + cases.length + " 条"); return; }
-  if (!has(f)) boom("缺基线 .autoloop/baseline.json（首次全绿时用 baseline --write 锁存）");
+  const abs = (x) => (isAbsolute(x) ? x : P(x));
+  if (write) {
+    let cases, results, source;
+    if (fmt) {
+      if (!src) boom("--from " + fmt + " 后要跟报告路径");
+      const rep = parseReport(fmt, abs(src));
+      cases = rep.cases.map((c) => c.id).sort();
+      results = Object.fromEntries(rep.cases.map((c) => [c.id, c.status === "pass" ? "pass" : c.status === "skip" ? "waived" : "fail"]));
+      source = "report";
+    } else {
+      const rows = loadResults();
+      cases = rows.map((r) => r.test_id).sort();
+      results = Object.fromEntries(rows.map((r) => [r.test_id, r.result]));
+      source = "results";
+    }
+    let commit = null;
+    try { commit = String(execFileSync("git", ["-C", ROOT, "rev-parse", "HEAD"], { encoding: "utf8" })).trim(); } catch { commit = null; }
+    mkdirSync(P(".autoloop"), { recursive: true });
+    const out = { cases, results, source, at: new Date().toISOString() };
+    if (commit) out.commit = commit;
+    if (fmt) { out.format = fmt; out.report = src; }
+    writeFileSync(P(f), JSON.stringify(out, null, 2) + "\n");
+    console.log("已写入基线 " + cases.length + " 条（来源 " + source + (fmt ? ": " + src : "") + "）");
+    return;
+  }
+  if (!has(f)) boom("缺基线 .autoloop/baseline.json（首次全绿时用 baseline --write 锁存，或用 --from junit|tap <报告> --write 从真实报告锁）");
   const base = JSON.parse(readFileSync(P(f), "utf8"));
-  const cur = new Set(cases);
-  const missing = base.cases.filter((c) => !cur.has(c));
+  let curCases, curResult;
+  let fromReport = false;
+  if (base.source === "report" || fmt) {
+    fromReport = true;
+    let useFmt = fmt, useSrc = src;
+    if (!useFmt) {
+      useFmt = process.env.AUTOLOOP_BASELINE_FORMAT || base.format || "junit";
+      useSrc = process.env.AUTOLOOP_BASELINE_REPORT || base.report;
+      if (!useSrc) boom("基线来自测试报告，但这次没给当前报告：设 AUTOLOOP_BASELINE_REPORT=<file>（可选 AUTOLOOP_BASELINE_FORMAT=junit|tap），或显式 --from junit|tap <file>");
+    }
+    const rep = parseReport(useFmt, abs(useSrc));
+    curCases = new Set(rep.cases.map((c) => c.id));
+    curResult = Object.fromEntries(rep.cases.map((c) => [c.id, c.status === "pass" ? "pass" : c.status]));
+  } else {
+    const rows = loadResults();
+    curCases = new Set(rows.map((r) => r.test_id));
+    curResult = Object.fromEntries(rows.map((r) => [r.test_id, r.result]));
+  }
+  const missing = base.cases.filter((c) => !curCases.has(c));
   if (missing.length) boom("基线用例消失 " + missing.length + " 条（删测试不能当修复）: " + missing.slice(0, 5).join(","));
-  const degraded = Object.entries(base.results || {}).filter(([k, v]) => v === "pass" && (rows.find((r) => r.test_id === k) || {}).result !== "pass");
+  const degraded = Object.entries(base.results || {}).filter(([k, v]) => v === "pass" && curResult[k] !== "pass");
   if (degraded.length) boom("基线通过的用例退化了: " + degraded.map((d) => d[0]).join(","));
-  console.log("基线 " + base.cases.length + " 条齐全，无退化");
+  console.log("基线 " + base.cases.length + " 条齐全，无退化（来源 " + (base.source || "results") + (fromReport ? "，按报告核对" : "") + "）");
 }
 
 function cmdPerf() {
@@ -380,7 +432,8 @@ function loadDefects() {
     return Object.fromEntries(DEFECT_COLS.map((h, i) => [h, c[i].trim()]));
   });
 }
-function cmdDefects() {
+function cmdDefects(args) {
+  const wantStats = Array.isArray(args) && args.includes("--stats");
   const rows = loadDefects();
   const ids = new Set(), specIds = new Set(parseSpec().map((r) => r.id));
   const results = has("05-test/results") ? loadResults() : [];
@@ -410,6 +463,13 @@ function cmdDefects() {
       if (!hit) boom(d.id + " 的回归用例不存在: " + d.regression_test);
       if (hit.result !== "pass") boom(d.id + " 的回归用例未通过: " + d.regression_test + "=" + hit.result);
     }
+  }
+  if (wantStats) {
+    const sev = { blocker: 0, major: 0, minor: 0 };
+    for (const d of rows) sev[d.severity]++;
+    const reqs = new Set(rows.map((d) => d.req_id));
+    const reg = rows.filter((d) => d.regression_test).length;
+    console.log("缺陷统计：" + rows.length + " 条（blocker " + sev.blocker + " / major " + sev.major + " / minor " + sev.minor + "）；关联 REQ " + reqs.size + " 个；带回归用例 " + reg + " 条");
   }
   console.log("缺陷 " + rows.length + " 条：blocker/major 有失败现场（fail_commit 在 fixed_commit 之前 + 失败证据存在）且回归用例 pass" + (isGit ? "" : "（非 git 仓库，祖先关系未校验）"));
 }
@@ -502,6 +562,26 @@ function parseJunit(file) {
   const tm = xml.match(/<testsuite\b[^>]*\btimestamp="([^"]*)"/);
   return { cases, runAt: tm ? tm[1] : new Date().toISOString() };
 }
+// TAP：`ok N - name` / `not ok N - name`，`# SKIP` / `# TODO` 都算没通过（需要映射里 waived）
+function parseTap(file) {
+  if (!existsSync(file)) boom("TAP 报告不存在: " + file);
+  const body = readFileSync(file, "utf8");
+  const cases = [];
+  for (const raw of split(body)) {
+    const m = raw.match(/^\s*(not ok|ok)\s+\d+\s*(?:-\s*)?(.*)$/);
+    if (!m) continue;
+    let desc = m[2].trim();
+    const directive = desc.match(/\s*#\s*(SKIP|TODO)\b/i);
+    const status = m[1] === "ok" ? "pass" : "fail";
+    let detail = "";
+    if (directive) { detail = directive[1].toUpperCase(); desc = desc.slice(0, directive.index).trim(); }
+    if (!desc) boom("TAP 行没有用例名: " + raw.trim());
+    cases.push({ id: desc, name: desc, cls: "", status: directive ? "skip" : status, detail });
+  }
+  if (!cases.length) boom("TAP 报告里没有 ok/not ok 行: " + file + "（空报告算一次没跑）");
+  const runAt = new Date(statSync(file).mtimeMs).toISOString();
+  return { cases, runAt };
+}
 function cmdResult(args) {
   let fmt = null, src = null, mapFile = null, out = null;
   for (let i = 0; i < args.length; i++) {
@@ -511,8 +591,8 @@ function cmdResult(args) {
     else if (a === "--out") out = args[++i];
     else boom("未知参数: " + a);
   }
-  if (fmt !== "junit") boom("只支持 --from junit <报告>: 其它运行器请自己产出 15 列 json（字段见 05-test/results/README.md）");
-  if (!src) boom("缺报告路径: judge.mjs result --from junit <file> --map <file>");
+  if (fmt !== "junit" && fmt !== "tap") boom("--from 只支持 junit|tap: " + fmt + "（其它运行器请自己产出 15 列 json，字段见 05-test/results/README.md）");
+  if (!src) boom("缺报告路径: judge.mjs result --from junit|tap <file> --map <file>");
   if (!mapFile) boom("缺 --map <file>: junit 只给用例名，REQ/验收项/角色一律不许猜");
   const abs = (f) => (isAbsolute(f) ? f : P(f));
   src = abs(src); mapFile = abs(mapFile);
@@ -522,7 +602,7 @@ function cmdResult(args) {
   try { map = JSON.parse(readFileSync(mapFile, "utf8")); } catch (e) { boom("映射文件不是合法 JSON: " + e.message); }
   for (const k of ["builder", "verifier", "case_author", "commit", "kind", "invoke"]) if (!map[k]) boom("映射文件缺字段: " + k);
   if (!map.tests || typeof map.tests !== "object") boom("映射文件缺 tests: { \"<junit 用例 id>\": { test_id, evidence, ... } }");
-  const j = parseJunit(src);
+  const j = parseReport(fmt, src);
   const rows = [], unmapped = [];
   for (const c of j.cases) {
     const t = map.tests[c.id] || map.tests[c.name];
@@ -531,7 +611,7 @@ function cmdResult(args) {
     const reqId = t.req_id || map.req_id;
     const acc = t.acceptance || map.acceptance;
     if (!reqId || !acc) boom("映射 " + c.id + " 缺 req_id/acceptance（一次覆盖多条 REQ 时必须逐条写）");
-    if (c.status === "skip" && !t.waived) boom(c.id + " 在 junit 里被 skipped：skip 不是 pass（要嘛补跑，要嘛映射里写 waived: true 并给 ADR 说明）");
+    if (c.status === "skip" && !t.waived) boom(c.id + " 在 " + fmt + " 里被 skipped：skip 不是 pass（要嘛补跑，要嘛映射里写 waived: true 并给 ADR 说明）");
     const ev = t.evidence || map.evidence;
     if (!ev) boom("映射 " + c.id + " 缺 evidence：没有证据文件的结果不算结果");
     rows.push({
@@ -545,8 +625,9 @@ function cmdResult(args) {
       case_author: t.case_author || map.case_author,
     });
   }
-  if (unmapped.length) boom("junit 里有 " + unmapped.length + " 个用例没写映射（不许整批放行），例如: " + unmapped.slice(0, 3).join(" / "));
-  const target = out || P("05-test/results/junit-" + src.split(/[\\/]/).pop().replace(/\.xml$/i, "") + ".json");
+  if (unmapped.length) boom(fmt + " 里有 " + unmapped.length + " 个用例没写映射（不许整批放行），例如: " + unmapped.slice(0, 3).join(" / "));
+  const strip = fmt === "tap" ? /\.tap$/i : /\.xml$/i;
+  const target = out || P("05-test/results/" + fmt + "-" + src.split(/[\\/]/).pop().replace(strip, "") + ".json");
   mkdirSync(P("05-test/results"), { recursive: true });
   writeFileSync(target, JSON.stringify(rows, null, 2) + "\n");
   const fails = rows.filter((r) => r.result === "fail").length;
@@ -614,6 +695,13 @@ function cmdChanges() {
       if (!r.rev) boom(id + " 被 " + c.file + " 改了，但条目里没有 - rev: " + c.toRev + "（改了要标版本，否则旧证据继续冒充有效）");
       if (Number(r.rev) !== c.toRev) boom(id + " 的 rev=" + r.rev + " 与 " + c.file + " 的提升到 req_rev=" + c.toRev + " 不一致");
     }
+    if (c.needChange && (c.reqs || []).length && has("03-plan/plan.yaml")) {
+      const affected = new Set(c.reqs);
+      const covering = parsePlan().nodes.filter((n) => n.req.some((r) => affected.has(r))).map((n) => n.id);
+      const reopened = new Set(c.nodes || []);
+      const miss = covering.filter((id) => !reopened.has(id));
+      if (miss.length) boom(c.file + " 改了 " + [...affected].join(",") + "，但这些节点没列进「重开节点」: " + miss.join(", ") + "（需求变了，旧节点的证据不能继续算数）");
+    }
   }
   const missed = [];
   for (let v = 2; v <= cur; v++) if (!covered.has(v)) missed.push(v);
@@ -627,9 +715,9 @@ try {
   else if (cmd === "plan") cmdPlan();
   else if (cmd === "trace") cmdTrace(a1);
   else if (cmd === "node") cmdNode(a1);
-  else if (cmd === "baseline") cmdBaseline(a1 === "--write");
+  else if (cmd === "baseline") cmdBaseline(process.argv.slice(3));
   else if (cmd === "perf") cmdPerf();
-  else if (cmd === "defects") cmdDefects();
+  else if (cmd === "defects") cmdDefects(process.argv.slice(3));
   else if (cmd === "release") cmdRelease();
   else if (cmd === "ops") cmdOps();
   else if (cmd === "retire") cmdRetire();

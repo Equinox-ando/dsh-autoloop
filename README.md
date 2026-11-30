@@ -10,11 +10,11 @@ without a human until the gates are green.
 | --- | --- |
 | lib/index.js | host half: registers the runtime skill on load, and in native mode the model tools |
 | skill/SKILL.md | the operating procedure the agent follows |
-| templates/ | 34 project artifacts (spec, plan, perf, defects, runbook, ops, retire...) + 3 reference project gates |
+| templates/ | 35 project artifacts (spec, plan, perf, defects, runbook, ops, retire...) + 3 reference project gates |
 | gates/gate.sh | entry point: one gate per call, four exit codes |
-| gates/judge.mjs | the mechanical judgments (spec/plan/trace/node/baseline/perf/defects/release/ops/retire) |
-| bin/autoloop.mjs | `init` scaffold, `scan` inventory, `adopt` entry-point advice, `status` records, `gate` runner, `next` what to green, `doctor` health, `report` acceptance |
-| tests/cli.selftest.sh | 63 smoke checks of the CLI (runs in mktemp, never touches your repo) |
+| gates/judge.mjs | the mechanical judgments (spec/plan/trace/node/baseline/perf/defects/release/ops/retire) plus `result --from junit|tap`, `baseline --from junit|tap` and `defects --stats` |
+| bin/autoloop.mjs | `init` scaffold, `scan` inventory, `adopt` entry-point advice, `run` execute case commands, `status` records, `gate` runner, `next` what to green, `doctor` health, `report` acceptance |
+| tests/cli.selftest.sh | 80 smoke checks of the CLI (runs in mktemp, never touches your repo) |
 
 ## Exit codes
 
@@ -109,6 +109,38 @@ Exit codes: 0 classified, 2 nothing to classify (S0: no docs and no code). The r
 feeds a gate. G0 only prints a non-blocking note when `.autoloop/adopt.json` disagrees with
 `provenance:` in `01-spec/brief.md`: a wrong classification is a human decision the gates
 catch later, not something adopt can prevent.
+
+## Executing acceptance cases: run
+
+`autoloop run` is the only supported way to produce `05-test/results/` rows from case files,
+and it writes the evidence before the row:
+
+    npx autoloop run --node T-001 --builder alice --verifier bob
+    npx autoloop run --builder alice --verifier bob --dry-run    # print the commands only
+
+It reads `05-test/cases/*.md` (with `--node`, only the case files listed in that node's
+`write_paths`): `case_author:`, `- 覆盖需求:`, `- 覆盖验收:`, `- 类型:`, and `- 执行:` (the
+command). It runs that command with `bash -c` in the repo root, writes stdout/stderr plus
+exit code to `06-evidence/<REQ>/<T-id>-<run_id>.log`, and writes the 15-column row to
+`05-test/results/<T-id>-<run_id>.json` with `commit = git rev-parse HEAD`.
+
+Refusals (rc=2, nothing written for that case): missing `- 执行:` or a `<待填>` placeholder,
+missing `case_author`, `case_author == builder`, `builder == verifier`, not a git repo, or a
+coverage pair that cannot be matched one-to-one. Exit codes: 0 all pass, 1 any fail,
+2 nothing runnable.
+
+## Baselines from a real test report
+
+G7 compares the current run with `.autoloop/baseline.json`. A brownfield project can lock it
+from an actual report before any REQ exists:
+
+    node gates/judge.mjs baseline --from junit report.xml --write
+    node gates/judge.mjs baseline --from tap report.tap --write
+    AUTOLOOP_BASELINE_REPORT=report.xml node gates/judge.mjs baseline --check
+
+A report baseline locks test *identities* and their pass/fail, never behaviour: it says
+"these tests passed at commit X", not "these behaviours are unchanged". G7 returns 2
+(cannot judge) when the baseline came from a report but no current report is provided.
 
 ## Configuring the scan
 
