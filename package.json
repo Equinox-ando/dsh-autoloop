@@ -1,0 +1,38 @@
+{
+  "name": "dsh-autoloop",
+  "version": "0.1.0",
+  "description": "Full-lifecycle autonomous delivery for DSH: requirement-to-evidence gate runner. Ships a runtime skill, project templates, and exit-code gates (G0-G11) so an agent can run analysis, planning, implementation, testing, browser verification, review and release without a human in the loop.",
+  "license": "MIT",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./skill": "./skill/SKILL.md",
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "autoloop": "bin/autoloop.mjs"
+  },
+  "files": [
+    "lib",
+    "bin",
+    "skill",
+    "templates",
+    "gates",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.5",
+    "dsh": ">=0.1.0-rc.2 <0.3.0-0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "engines": {
+      "dsh": ">=0.1.0-rc.2 <0.3.0-0"
+    }
+  },
+  "keywords": ["deepseek", "harness", "dsh", "dsh-plugin", "autoloop", "gate", "tdd", "requirements-traceability"]
+}

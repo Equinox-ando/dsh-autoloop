@@ -1,0 +1,194 @@
+---
+name: dsh-autoloop
+description: 把需求文档一路做到可验收交付：需求条目化 → 方案 → 任务 DAG → 实现 → 四层测试 → 浏览器模拟用户 → 需求核查 → 代码审查 → 回归 → 发布/运维/退役。每阶段以门禁退出码结束，禁止模型口述通过。
+---
+
+# 自主闭环开发
+
+## 0. 你负责什么，不负责什么
+
+你负责让门禁变绿，并且让每一份结论都能被别人的进程复现。
+你不负责宣布"已经符合需求"：那句话只能由 G0–G11 的输出加证据目录支撑。
+
+前置：仓库根有 autoloop init 生成的骨架（01-spec/ 03-plan/ 05-test/ gates/ AGENTS.md STATUS.md）。没有就先跑 npx autoloop init。
+
+## 1. 六个角色（上下文必须隔离）
+
+| 角色 | 只做什么 | 只看什么 |
+| --- | --- | --- |
+| lead | 冻结需求与方案、提交共享文件、集成 | 全部 |
+| case-author | 写验收用例（行为断言） | 01-spec/ + 02-design/ |
+| builder | 实现一个节点 | 自己的 write_paths + 该节点的 REQ/验收项 |
+| verifier | 跑用例、出证据 | 01-spec/ + 运行中的系统；不看 04-src/ |
+| reviewer | 代码审查 | 04-src/ 的 diff；不改代码 |
+| ops | 发布、演练、移交 | 08-delivery/ 08-ops/ |
+
+派子代理时把不该看的路径从任务里删掉——上下文隔离是唯一可靠的"不许自证"手段。
+
+## 2. 十二道门禁（0 通过 / 1 不通过 / 2 无法判定 / 3 不适用）
+
+| 门 | 名称 | 通过条件 | 谁判 |
+| --- | --- | --- | --- |
+| G0 | 交底齐 | brief/decisions/env-allowlist 无占位、00-docs 非空、doc-outline 非空、target 合法 | gates/gate.sh |
+| G1 | 需求冻结 | 每条 REQ 四要素齐、P0 无未决、doc-outline 每章在 doc-map 有处置、frozen: true | gates/gate.sh |
+| G2 | 设计冻结 | 模块/数据流/失败模式齐、ADR 写了被否方案、perf 有 env | gates/project/G2.sh（参考实现随包） |
+| G3 | 任务可执行 | plan 无环、write_paths 不冲突、acceptance 都来自需求、REQ 全覆盖 | gates/gate.sh |
+| G4 | 节点完成 | 该节点的用例结果全 pass、证据存在、reviewer≠builder、case_author≠builder | gates/gate.sh G4 --node <id> |
+| G5 | 系统 E2E | 真实启动 + 浏览器模拟用户主流程走通，证据含 run_id/commit | gates/project/G5.sh（参考实现随包） |
+| G6 | 需求核查 | traceability 全绿、证据文件在、无手改、验收全覆盖、缺陷闭环、commit 真实存在 | gates/gate.sh |
+| G7 | 回归 | 基线用例全在、无退化、flaky ≤ 5% | gates/gate.sh（+ 可选 project/G7.sh） |
+| G8 | 交付可复现 | 一条命令可跑、版本一致、依赖锁定、复现日志带 sha256 | gates/project/G8.sh（参考实现随包） |
+| G9 | 发布就绪 | VERSION 是 semver 且与 CHANGELOG 一致、runbook ≥3 步含回滚、迁移 up/down 成对 | gates/gate.sh（条件门） |
+| G10 | 运维就绪 | health/metrics/log_fields≥4/alert/slo 齐、恢复演练 pass 且有证据 | gates/gate.sh（条件门） |
+| G11 | 退役合规 | 归档位置/删除脚本/dry-run 证据/外部依赖四项齐 | gates/gate.sh（仅 production） |
+
+条件门由 01-spec/brief.md 的 target 决定：local 时 G9–G11 输出 exit 3（不适用），必须把"为什么不适用"写进 ACCEPTANCE 第 5 节；service 时 G9/G10 必跑；production 时三门前跑。
+
+## 3. 阶段流程
+
+### S0 摄取（G0）
+1. 读 00-docs/ 全部文档（pdf/docx/xlsx 用对应读取工具，不要靠猜）。
+2. 生成 01-spec/doc-outline.txt：一行一个真实章节标题，这是覆盖率的分母，不许手工增删。
+3. 生成 01-spec/doc-map.md：每个章节一行，处置只能是 REQ / 无关 / 待澄清。
+4. 填 01-spec/brief.md（含 target）、decisions.md（三条裁决口径）、env-allowlist.md。
+5. 跑 G0。红了就按 detail 修，不要绕过。
+
+### S1 需求条目化（G1）
+1. 每条需求一个 ### REQ-xxx：来源、优先级、陈述、可判定验收（A1/A2…）、证据目录。
+2. 陈述必须能判真假；"友好""快速"一律转数值或转成 P0 问题问人（只问一次，一次问全）。
+3. 无法从文档判定的写进 open-questions.md，P0 未决不许冻结。
+4. 冻结：frozen: true。此后变更走四步：req_rev+1 → 作废旧证据 → 重开受影响节点 → G6 校验 req_rev 一致。
+
+### S2 方案与任务（G2/G3）
+1. 02-design/architecture.md 只到模块、数据流、依赖方向、失败模式；ADR 必须写被否方案。
+2. 05-test/cases/ 的验收用例由 case-author 按需求写行为断言（此时可以只写前置/步骤/期望）。
+3. 03-plan/perf.md 写性能阈值：指标/目标/容差/采集方式/证据。阈值只能来自需求或用户答复。
+4. 03-plan/plan.yaml：节点 = 一个可独立验收的改动单元；write_paths 互不相交；每个节点必须有验收用例文件。
+5. 跑 G2（项目侧脚本，随包参考实现判结构与自洽）与 G3。
+
+### S3 实现（每节点 G4）
+1. 一次只做一个节点；不在自己 write_paths 里的文件不许写。
+2. 先让该节点的验收用例从红变绿：用例先写（S2），这里只补绑定层（选择器/接口路径），断言语义不许改。
+3. 跑 gates/gate.sh G4 --node <id>，绿了才提交。
+
+### S4 系统级验证（G5）
+1. 真启动服务，用浏览器工具模拟真实用户走主流程（点、填、提交、刷新、返回），每步截图进 06-evidence/<REQ>/。
+2. 权限/边界/异常三类各至少一条：未登录能否访问、重复提交是否幂等、非法输入是否拒绝。
+3. 失败即记缺陷（05-test/defects.csv），不许"下次再修"。
+
+### S5 需求核查（G6）
+1. node gates/judge.mjs trace --build 生成 traceability.csv（手写的不算）。
+2. 跑 G6：全绿、证据在、commit 真实、验收全覆盖、缺陷闭环（blocker/major 必须有修复 commit 与 pass 的回归用例）。
+
+### S6 代码审查（G7 前置）
+1. reviewer 只看 diff，按六项清单逐条勾：边界条件、错误处理、并发、资源释放、日志与错误信息、测试是否测了行为。
+2. 至少指出 3 处 文件:行号；分 BLOCKER/WARNING/INFO。
+3. 同一节点 BLOCKER 返工最多 2 轮，第二轮还在就升级人工。
+
+### S7 回归（G7）
+1. 跑 G7：基线用例全在、无退化、flaky ≤ 5%。
+2. flaky 用例必须查根因；不许靠重跑变绿，不许调断言通过。
+
+### S8 交付（G8 + ACCEPTANCE）
+1. 干净环境（无缓存、无残留依赖）跑通一条命令完成构建；产物校验和记入证据。
+2. 写 ACCEPTANCE.md：REQ→用例→证据逐条对照、性能实测表、exit 3 的不适用说明、已知限制。
+
+### S9 发布（G9，条件门）
+VERSION + CHANGELOG 一致、runbook 可照单执行且含回滚、迁移 up/down 成对。
+
+### S10 运维与移交（G10，条件门）
+monitoring.md 五件事齐、日志字段 ≥4、备份恢复到临时库真跑一次并把输出存证据、09-transfer/ 手册可照着做。
+
+### S11 退役（G11，仅 production）
+归档位置、删除脚本、dry-run 输出证据、外部依赖下线清单。
+
+## 4. 主循环（无人值守时照这个走）
+
+0. 读 .autoloop/gate.json 与 STATUS.md，取"最后绿门禁"与"当前红灯"。
+1. 取当前阶段的第一个红门；没有红门则推进到下一阶段。
+2. 拆成不超过 3 个动作，逐步执行；每步先跑对应门禁。
+3. 门禁红 → 读 detail 原文，改一个原因，重跑；同一门连续 2 轮不绿则停。
+4. 绿 → 把结果写进 .autoloop/gate.json（含 gate、pass、detail、commit、时间），由 lead 统一提交。
+5. 每轮结束覆盖写 STATUS.md（阶段/目标/最后绿门/当前红灯/下一步/待问人）。
+6. 检查时间与预算；超限即停并写 BLOCKERS.md。
+
+## 5. 恢复协议（新会话接手时）
+
+1. 先跑 bash gates/gate.sh G0，再依次跑到第一个红门——只信退出码，不信 STATUS.md 的自述。
+2. git log 看最近提交与 05-test/results/ 的时间戳是否一致；不一致说明结果过期，重跑。
+3. 若证据引用的 commit 已不存在（force push/改写历史），G6 会红：重跑出证据，不要改 csv。
+
+## 6. 停工线（必须停下来问人的三种情况）
+
+1. 需要凭据、需要人在浏览器里登录或过验证码。
+2. 需求 P0 未决或两份文档冲突且裁决口径覆盖不到。
+3. 同一门禁连续 2 轮不绿，或单节点重试 > 3 次，或预算超限。
+
+问的时候一次问全：要什么、为什么需要、不给会怎样、给了之后我做什么。
+
+## 7. 反自欺七条
+
+1. 退出码 2 不是 0；exit 3 不是 0。
+2. 改断言 = 改需求，必须走变更四步。
+3. 删用例、标 waived 不是通关手段（waived 需要理由与批准人）。
+4. "我没观察到问题"不是结论；没跑就是没跑。
+5. 手写 traceability.csv 是伪证（G6 比对手改）。
+6. 不许把性能结果跑一次再往回填阈值。
+7. 不许用下游检查放行上游缺陷（例如靠回归兜住需求缺失）。
+
+## 8. 目录速查
+
+| 路径 | 是什么 |
+| --- | --- |
+| 00-docs/ | 源文档，覆盖率分母 |
+| 01-spec/ | 交底、需求、未决、术语、大纲、映射 |
+| 02-design/ | 架构、数据模型、ADR |
+| 03-plan/ | plan.yaml、perf.md |
+| 04-src/ | 实现 |
+| 05-test/ | cases/ results/ perf/ defects.csv traceability.csv |
+| 06-evidence/ | 证据，按 REQ 编号分目录 |
+| 08-delivery/ | VERSION CHANGELOG runbook |
+| 08-ops/ | monitoring.md backup-restore.md |
+| 09-transfer/ | 运维手册、用户手册 |
+| 10-retire/ | 退役条款 |
+| gates/ | gate.sh（入口，同时把每次判定写进 .autoloop/gate.json） judge.mjs（判定） project/（G2/G5/G8 参考实现，G7 可选） |
+
+## 9. 常用命令
+
+    bash gates/gate.sh G0
+    bash gates/gate.sh G1
+    bash gates/gate.sh G3
+    bash gates/gate.sh G4 --node T-001
+    node gates/judge.mjs trace --build
+    bash gates/gate.sh G6
+    node gates/judge.mjs baseline --write   # 第一次锁定基线，之后 --check
+    bash gates/gate.sh G7
+    bash 08-delivery/run-all.sh            # 一次跑完 G0–G11（G4 逐节点）
+    npx autoloop next                      # 下一个该变绿的门
+    npx autoloop doctor                    # 环境/仓库体检
+    npx autoloop report                    # 只有 G6 绿才出 ACCEPTANCE.md
+
+记录由 gate.sh 自己写进 .autoloop/gate.json（含 run-all.sh 直调的场合），最多留 200 条。
+不要手工改这个文件，也不要转述它：门禁结论只能来自退出码。
+
+## 10. 骨架放在子目录（推荐，已实测）
+
+ROOT 由 `gates/gate.sh` 自己的位置推出（`dirname $0/..`），`08-delivery/run-all.sh` 同理，
+所以骨架整体放进 `build/autoloop/` 也能正常判定，不需要任何配置。
+
+    # 初始化（<repo> 是 git 仓根；init 不建 git 仓，也不覆盖已有文件）
+    node <pkg>/bin/autoloop.mjs init <repo>/build/autoloop
+    # 之后所有 autoloop 子命令都带 --dir（或先 cd 进子目录）
+    node <pkg>/bin/autoloop.mjs status --dir <repo>/build/autoloop
+    node <pkg>/bin/autoloop.mjs next   --dir <repo>/build/autoloop
+    # 门禁可以从仓库根直接调，ROOT 自动是子目录
+    bash build/autoloop/gates/gate.sh G0
+    bash build/autoloop/08-delivery/run-all.sh
+
+子目录模式的三条注意：
+
+1. 一切相对路径都相对 ROOT（子目录），不是仓库根：01-spec/、03-plan/、05-test/、06-evidence/ 必须都长在子目录里，
+   否则判「证据缺失」。
+2. `03-plan/plan.yaml` 的 write_paths 只做归属与冲突判定、不检查文件是否存在；代码放子目录的 04-src/ 最省事，
+   若坚持留在仓库根，就写 `../04-src/xxx`（能过，但别和真实路径混着写）。
+3. 证据 commit 校验靠 `git -C <ROOT>` 向上找到父仓，所以子目录必须在 git 仓内；仓库仍是同一个，不要在里面再 git init。

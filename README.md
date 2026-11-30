@@ -1,0 +1,66 @@
+# dsh-autoloop (L1)
+
+Requirement-to-evidence gate runner for DSH. It does not "write the system for you";
+it makes every phase end in a machine-checkable verdict, so an agent loop can iterate
+without a human until the gates are green.
+
+## What is in the box
+
+| Path | Role |
+| --- | --- |
+| lib/index.js | host half: registers the runtime skill on load |
+| skill/SKILL.md | the operating procedure the agent follows |
+| templates/ | 31 project artifacts (spec, plan, perf, defects, runbook, ops, retire...) + 3 reference project gates |
+| gates/gate.sh | entry point: one gate per call, four exit codes |
+| gates/judge.mjs | the mechanical judgments (spec/plan/trace/node/baseline/perf/defects/release/ops/retire) |
+| bin/autoloop.mjs | `init` scaffold, `status` records, `gate` runner, `next` what to green, `doctor` health, `report` acceptance |
+| tests/cli.selftest.sh | 17 smoke checks of the CLI (runs in mktemp, never touches your repo) |
+
+## Exit codes
+
+| code | meaning |
+| --- | --- |
+| 0 | pass |
+| 1 | fail |
+| 2 | cannot judge yet (not implemented / missing input) |
+| 3 | not applicable (conditional gate, see brief.md target:) |
+
+Callers must treat only 0 as success. 3 is not 0: it must carry a reason into ACCEPTANCE.md.
+
+## Quick start
+
+    npx dsh plugin --profile <non-desktop-profile> add dsh-autoloop
+    cd my-project && npx autoloop init
+    bash gates/gate.sh G0
+
+## Scope of L1
+
+Implemented judgments: G0 intake, G1 spec, G3 plan, G4 node, G6 traceability+defects,
+G7 baseline, plus G9/G10/G11 conditional gates. G2 (design freeze), G5 (E2E) and
+G8 (reproducible delivery) now ship **reference implementations** in
+`templates/gates/project/`; they judge structure, not taste:
+
+- G2: modules/failure-modes/out-of-scope sections exist, the module table has rows, the
+  data model has entities, at least one ADR states its rejected options, perf.md carries
+  an env (cpu/ram_gb/os) and a collection method. It never says "this architecture is good".
+- G5: at least one `kind=e2e` result is `pass` **and** its evidence file exists **and** it
+  has run_id+commit, plus `06-evidence/E2E/` holds a screenshot or log. Unit tests cannot
+  satisfy it.
+- G8: `08-delivery/run-all.sh` parses and is executable, VERSION matches CHANGELOG, a
+  lockfile exists, and a REPRO log carries `sha256` + `run_id`.
+
+G7 stays project-optional: without `gates/project/G7.sh` only the structural baseline runs.
+A generic plugin cannot judge "is this architecture good", so every project gate proves
+*that the artifact exists and is consistent*, never *that it is wise*.
+
+## Records
+
+Every verdict — including the ones run through `08-delivery/run-all.sh` — appends one line
+to `.autoloop/gate.json` from inside `gates/gate.sh` (last 200 kept). `autoloop status` and
+`autoloop next` read that file, so a suite run that bypasses the CLI still leaves a trail.
+
+## Two things that must stay true
+
+1. Verdicts come from process exit codes. No model transcript is a gate result.
+2. rc=2 (cannot judge) is never folded into rc=0, and rc=3 (not applicable) must carry its
+   reason into ACCEPTANCE.md.

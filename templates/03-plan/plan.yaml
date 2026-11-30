@@ -1,0 +1,32 @@
+# 任务分解（S2 产出，G3 判定）
+# 纪律：write_paths 互不相交 = 并发安全；shared_paths 只有一个 owner；acceptance 必须来自 requirement.md。
+
+shared_paths:
+  - path: 01-spec/
+    owner: lead
+  - path: 05-test/traceability.csv
+    owner: lead
+
+nodes:
+  - id: T-001
+    req: [REQ-001]
+    acceptance: [A1]
+    deps: []
+    write_paths:
+      - 04-src/orders/export.js
+      - 05-test/cases/T-001.md
+
+  - id: T-002
+    req: [REQ-001]
+    acceptance: [A2]
+    deps: [T-001]
+    write_paths:
+      - 04-src/orders/query.js
+      - 05-test/cases/T-002.md
+
+# 字段含义：
+#   req        本节点实现哪些 REQ（必须存在于 requirement.md）
+#   acceptance 本节点要满足哪几个验收项（必须是这些 REQ 的子项编号）
+#   deps       前置节点（无环，G3 用 Kahn 检测）
+#   write_paths 本节点独占写的路径；两个节点写同一路径 = G3 直接红
+# 验收用例文件（05-test/cases/*.md）必须落在 write_paths 里，否则 G4 判"未声明验收用例"

@@ -1,0 +1,6 @@
+# dsh-autoloop: mounts the host half (skill registration) into the profile.
+# The gate runner and templates are consumed by bin/autoloop.mjs, not by the loader.
+- insert:
+    - id: dsh-autoloop
+      name: dsh-autoloop
+      config: {}
